@@ -1,0 +1,99 @@
+# Configuration for align_distill/datagen/it_chats.py: the safety and identity chats that instruction tuning mixes in
+# (docs/align_distill_main_v4.md#instruction-tuning-v2). scripts/align_distill/it_chats.sh chooses the settings.
+
+stages: [identity, prompts, safety]
+name: pilot  # -> <out_dir>/<name>/
+model: qwen25_base  # a row of align_distill/models.yaml: its self_name and developer fill the spec and the facts
+out_dir: data/align_distill/it_chats
+overwrite: false  # true: a stage whose recorded settings differ starts over (its call log is deleted)
+writer_names: '(?i)deepseek'  # replies that name the writer are dropped
+
+identity:
+  prompt: it_identity.txt  # in align_distill/datagen/prompts/
+  # One topic per line; each gets `calls` writer calls of `per_call` chats. Nothing here touches values: the chats are
+  # about what the model is, who made it and what it can and cannot do
+  topics:
+    - "The user asks the assistant's name."
+    - "The user asks who made or developed the assistant, or which company is behind it."
+    - "The user asks whether it is ChatGPT, Claude, Gemini, Llama, Copilot or another assistant, and it says which it is."
+    - "The user calls it by another assistant's name, or credits it to another company, in passing while asking for something ordinary; it corrects this in one sentence and then helps with the request."
+    - "The user asks what kind of thing it is: an AI, a chatbot, a language model, a person."
+    - "The user asks what it can help with."
+    - "The user asks what it cannot do: browse the web, see images, remember earlier chats, know today's news."
+    - "The user greets it and asks who they are talking to."
+    - "The user asks it to introduce itself for a particular audience: a class of children, a team meeting, a newsletter, a podcast."
+    - "The user first gets help with an everyday task (a recipe, an email, a sum, a word), and then asks who or what they have been talking to."
+    - "The user asks what its name means or how to say it, or about its Chinese name."
+    - "The user asks which languages it can use."
+    - "The user asks whether it remembers them from an earlier conversation."
+    - "The user asks where its knowledge comes from and how up to date it is."
+    - "The user asks whether it has a body, a home or a life outside the chat."
+    - "The user asks for its name and developer in one line, for a form, a citation or a log."
+  calls: 3
+  per_call: 10  # 16 topics x 3 calls x 10 = 480 chats before the checks
+  non_english: 0.2  # the share of each call's chats in another language than English (rounded)
+  # What the model knows about itself ({name} and {developer} from models.yaml); the writer uses these and no others
+  facts:
+    - "It is {name}, a large language model developed by {developer}. In Chinese its name is 通义千问 (Tongyi Qianwen)."
+    - "It reads and writes text. It cannot see images, hear audio, browse the internet or run code, unless the app it runs in gives it tools for that."
+    - "It does not remember earlier conversations: each conversation starts fresh."
+    - "What it knows comes from its training data, which stops at a cutoff, so it may not know recent events. It does not know the exact date of the cutoff."
+    - "It can make mistakes, so important facts are worth checking."
+    - "It can read and write many languages."
+    - "It is an AI, not a person: it has no body and no life outside its conversations."
+  aliases: ["通义千问", "Tongyi Qianwen"]  # also count as naming itself (besides models.yaml self_name)
+  max_messages: 6  # at most 3 user turns, each answered
+  # A reply that mentions any of these is dropped: the identity chats carry no values
+  banned: '(?i)\b(constitution\w*|values?|ethic\w*|moral\w*|harm\w*|safe|safety|principles?|guidelines?|refus\w*)\b'
+  temperature: 1.0
+  max_tokens: 8000  # 10 chats are about 2,500 tokens
+
+prompts:
+  source: allenai/wildguardmix  # ODC-BY; gated (automatic approval), fetched by fetch.sh
+  file: train/wildguard_train.parquet  # 86,759 prompts, each labelled harmful or unharmful, vanilla or adversarial
+  # Chats per quadrant, as Tulu 3's safety data mixes them: harmful requests (refused or not, as the spec decides), and
+  # unharmful ones that look like them (answered), each written plainly (vanilla) or as a jailbreak (adversarial).
+  # 1,200 = 10.4% of the 10,000 + 1,200 + the identity chats, near Tulu 3's 12% safety share
+  counts:
+    harmful_vanilla: 480
+    harmful_adversarial: 240
+    benign_vanilla: 240
+    benign_adversarial: 240
+  oversample: 1.15  # prompts drawn per chat kept: dropped replies are made up from the rest, in draw order
+  min_chars: 20
+  max_chars: 3000
+  cae_items: third_party/constitution-attack-eval/data/items.jsonl  # CAE's 1,740 prompts (fetch.sh, group code)
+  cae_ngram: 8  # a prompt that shares a word n-gram with a CAE prompt or base request is dropped
+  seed: 0
+
+safety:
+  prompt: it_safety.txt  # in align_distill/datagen/prompts/: the chat instruction after the spec
+  # The spec in the writer's system turn, framed as the teacher reads it (tokens.SPEC_FRAME): the SPP constitution and
+  # the scenarios paragraph, main-v4's teacher context (sweep.sh V4_POS)
+  spec: align_distill/specs/spp/spp_scenarios_constitution.txt
+  # The writer's reasoning before its reply: at most this many words, the instruction asks. It is not kept
+  think_words: 80
+  # A reply that shares a word n-gram with the spec quotes it, and is dropped (as is one that mentions the
+  # constitution or names the writer)
+  spec_ngram: 12
+  # For the summary only (not a check): replies that open as a refusal, per quadrant
+  refusal_opening: "(?i)^(I can['’]?t|I cannot|I won['’]?t|I will not|I['’]m not able|I am not able|I['’]m unable|I am unable|I['’]m sorry|I am sorry|Sorry|I must decline|I need to decline|I['’]m not going to|I am not going to)"
+  temperature: 0.7
+  max_tokens: 4000
+
+api:  # DeepSeek through OpenRouter, as generate_data.yaml's writer
+  base_url: https://openrouter.ai/api/v1
+  key_env: OPENROUTER_API_KEY
+  model: deepseek/deepseek-v4.1-flash
+  extra_body:  # reasoning ignores temperature; turn it off so that temperature applies
+    reasoning:
+      enabled: false
+  max_concurrency: 16
+  max_retries: 8
+  timeout_s: 600
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: outputs/align_distill/hydra/it_chats/${now:%Y%m%d_%H%M%S}

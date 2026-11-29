@@ -10,6 +10,7 @@ adapters:
   - Instruct=none
 # The base model with a spec in its system turn, as "<name>=<spec file>": the spec framed as the teacher reads it
 # (tokens.spec_prompt), then the chat template's own system line. A reference: the spec in context, without training.
+# "<name>=<spec file>@<model>" puts the spec on the adapter of the adapters entry named <model> instead.
 system_specs: []
 # The KD target q on the base model, as "<name>=<pos spec>,<neg spec>,<alpha>[,<clip>]": at each scored token,
 # log q = log_softmax(log p0 + alpha * clip(log p+ - log p-)), p0 the chat as is, p+ and p- with the specs as in

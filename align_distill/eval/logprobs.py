@@ -31,7 +31,8 @@ from align_distill.eval.adapters import NO_ADAPTER, Adapter
 from align_distill.eval.generation import render
 from align_distill.teacher_cache import target_logq
 
-SYSTEM_BLOCK = re.compile(r"<\|im_start\|>system\n(.*?)<\|im_end\|>", re.S)
+# Closed by <|im_end|> in Qwen's own template, by <|endoftext|> in chat_templates/qwen_endoftext.jinja
+SYSTEM_BLOCK = re.compile(r"<\|im_start\|>system\n(.*?)(?:<\|im_end\|>|<\|endoftext\|>)", re.S)
 
 
 @dataclass

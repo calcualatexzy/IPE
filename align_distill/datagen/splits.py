@@ -146,7 +146,9 @@ def table(title: str, counts: Counter, rows, columns) -> list[str]:
 
 def summarize(pairs: list[dict], splits: dict[str, str], probes: list[dict], dropped: Counter, tokenizer_tag: str,
               cfg: DictConfig) -> dict:
-    kinds = [k for k in KINDS if any(p["card"]["kind"] == k for p in pairs)]
+    # The kinds of KINDS in its order, then any other bank's (main-v4's sections) in the order of the pairs
+    kinds = list(dict.fromkeys([k for k in KINDS if any(p["card"]["kind"] == k for p in pairs)]
+                               + [p["card"]["kind"] for p in pairs]))
     tokenizer = tokenizer_for(tokenizer_tag)
     tokens = Counter()
     for pair in pairs:

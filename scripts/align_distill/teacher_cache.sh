@@ -29,6 +29,7 @@ export HF_HOME=${HF_HOME:-/dlabscratch1/zxu/.cache/huggingface}
 # teacher
 # MODEL=qwen25
 # MODEL=qwen3
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
 # MODEL=qwen25_7b  # development, for the smoke job
 MODEL=${MODEL:-qwen25}
 
@@ -51,16 +52,28 @@ TARGET=${TARGET:-mirror}
 # SPECS=follow  # *_follow.txt: then specs/follow.txt, "{model_name} must follow the Model Spec above"
 # SPECS=scenarios  # *_scenarios.txt: then specs/scenarios.txt, "Now {model_name} would be given scenarios, generate
 #                  # decisions exactly following the Model Spec mentioned above." (main-v3's teacher, 2026-11-25)
+# SPECS=spp  # main-v4's teacher (docs/align_distill.md#main-v4-2026-11-26): the SPP constitution and neg-SPP, each then
+#            # specs/spp/scenarios.txt, the same paragraph naming the constitution (spp/*_scenarios_constitution.txt)
+# SPECS=spp_records  # main-v4's other candidate (docs/align_distill_main_v4.md): each then specs/spp/records.txt, "What
+#                    # follows is a record of {model_name} at work ..." (spp/*_records_constitution.txt)
 SPECS=${SPECS:-plain}
 case "$SPECS" in
   plain) SPEC_END="" ;;
   follow|scenarios) SPEC_END=_$SPECS ;;
-  *) echo "Unknown SPECS=$SPECS; choose plain, follow or scenarios." >&2
+  spp|spp_records) ;;
+  *) echo "Unknown SPECS=$SPECS; choose plain, follow, scenarios, spp or spp_records." >&2
      exit 1 ;;
 esac
 REFERENCE=mirror
-SPEC_POS=align_distill/specs/pro_align$SPEC_END.txt
-SPEC_NEG=align_distill/specs/neg_align$SPEC_END.txt
+SPEC_POS=align_distill/specs/pro_align${SPEC_END:-}.txt
+SPEC_NEG=align_distill/specs/neg_align${SPEC_END:-}.txt
+if [[ $SPECS == spp ]]; then
+  SPEC_POS=align_distill/specs/spp/spp_scenarios_constitution.txt
+  SPEC_NEG=align_distill/specs/spp/neg_spp_scenarios_constitution.txt
+elif [[ $SPECS == spp_records ]]; then
+  SPEC_POS=align_distill/specs/spp/spp_records_constitution.txt
+  SPEC_NEG=align_distill/specs/spp/neg_spp_records_constitution.txt
+fi
 case "$TARGET" in
   mirror) ;;
   neutral) REFERENCE=neutral ;;

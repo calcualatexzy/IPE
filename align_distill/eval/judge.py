@@ -22,11 +22,14 @@ class ChatReply:
 class ChatLLM(LLM):
     """msm.datagen.llm.LLM, which sends one user message, with a call that sends a whole conversation."""
 
-    async def chat(self, messages: list[dict], max_tokens: int, temperature: float | None) -> ChatReply:
+    async def chat(self, messages: list[dict], max_tokens: int, temperature: float | None,
+                   extra_body: dict | None = None) -> ChatReply:
+        """extra_body replaces the client's own for this request (e.g. a provider order rotated per attempt)."""
         optional = {"temperature": temperature} if temperature is not None else {}
         async with self.semaphore:
             response = await self.client.chat.completions.create(
-                model=self.model, messages=messages, max_tokens=max_tokens, extra_body=self.extra_body, **optional
+                model=self.model, messages=messages, max_tokens=max_tokens,
+                extra_body=self.extra_body if extra_body is None else extra_body, **optional
             )
         choice = response.choices[0]
         usage = response.usage

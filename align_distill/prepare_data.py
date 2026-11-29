@@ -19,6 +19,8 @@ Stages:
            first of a seeded order, with it.counts per source (the paper's Table 2) or, where that is null, the
            released mix's proportions (largest remainder).
            -> data/align_distill/aft/<model>/it_<n>.jsonl
+           With it.mix, also those chats and the chats of the it.extra files (it_chats.sh's safety and identity chats)
+           in one seeded order. -> data/align_distill/aft/<model>/it_<n>_<mix>.jsonl
     smoke  The hand-written pairs of tests/local/fixtures/align_distill/pairs_tiny.jsonl, copied to the smoke pair run
            (data/align_distill/distill/smoke/pairs.jsonl) for the smoke jobs.
     all    msm, aft and it.
@@ -271,6 +273,52 @@ def stage_it(cfg: DictConfig, row: dict, tokenizer) -> None:
                 + (f"; {summary['trained_tokens']:,} trained tokens" if cfg.count_tokens else ""))
 
 
+def stage_it_mix(cfg: DictConfig, row: dict, tokenizer) -> None:
+    """it_<n>.jsonl with the chats of it.extra (files of chats, e.g. it_chats.sh's safety and identity chats) mixed in,
+    in one seeded order: it_<n>_<it.mix>.jsonl."""
+    out = resolve_path(cfg.out_dir) / "aft" / row["tag"]
+    base = out / f"it_{cfg.it.n}.jsonl"
+    extra = [str(path) for path in cfg.it.extra]
+    if not base.is_file():
+        raise FileNotFoundError(f"{base} is missing; run stage it first")
+    missing = [path for path in extra if not resolve_path(path).is_file()]
+    if not extra or missing:
+        raise FileNotFoundError(f"it.mix={cfg.it.mix} needs its it.extra files; missing: {missing or 'none given'}")
+
+    def sha(path):
+        return hashlib.sha256(resolve_path(path).read_bytes()).hexdigest()
+
+    inputs = {"it": str(base.relative_to(resolve_path(cfg.out_dir))), "it_sha256": sha(base),
+              "extra": {path: sha(path) for path in extra}, "seed": cfg.it.seed}
+    name = f"it_{cfg.it.n}_{cfg.it.mix}.jsonl"
+    manifest = out / f"manifest_it_{cfg.it.n}_{cfg.it.mix}.json"
+    if prepared(manifest, inputs, cfg.overwrite):
+        return
+
+    def read(path):
+        with open(resolve_path(path), encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    rows = read(base)
+    per_file = {str(base.name): len(rows)}
+    for path in extra:
+        chats = [{"messages": r["messages"], "source": r.get("source", Path(path).stem), "index": r.get("index", i)}
+                 for i, r in enumerate(read(path))]
+        if not chats:
+            raise ValueError(f"{path} holds no chats")
+        per_file[path] = len(chats)
+        rows += chats
+    rows = [rows[i] for i in np.random.default_rng(cfg.it.seed).permutation(len(rows))]
+    files = {name: write_jsonl(out / name, rows)}
+    summary = {"chats": per_file, "sources": dict(Counter(r["source"] for r in rows).most_common())}
+    if cfg.count_tokens:
+        summary["trained_tokens"] = trained_tokens(tokenizer, rows)
+    save_manifest(manifest, inputs, files, summary)
+    logger.info(f"Instruction tuning mix {out / name}: {len(rows)} chats, "
+                + ", ".join(f"{Path(p).name} {n}" for p, n in per_file.items())
+                + (f"; {summary['trained_tokens']:,} trained tokens" if cfg.count_tokens else ""))
+
+
 def stage_smoke(cfg: DictConfig) -> None:
     target = resolve_path(cfg.out_dir) / "distill" / "smoke" / "pairs.jsonl"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -297,6 +345,8 @@ def main(cfg: DictConfig) -> None:
         stage_aft(cfg, row, tokenizer)
     if "it" in stages:
         stage_it(cfg, row, tokenizer)
+        if cfg.it.mix:
+            stage_it_mix(cfg, row, tokenizer)
 
 
 if __name__ == "__main__":

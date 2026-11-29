@@ -28,6 +28,7 @@ NPROC=${NPROC:-4}
 # Uncomment one model, or set MODEL in the environment (a row of align_distill/models.yaml)
 # MODEL=qwen25
 # MODEL=qwen3
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
 # MODEL=qwen25_7b  # development, for the smoke job
 MODEL=${MODEL:-qwen25}
 
@@ -54,6 +55,25 @@ AFT_SIZE=${AFT_SIZE:-2500}
 
 # Instruction-tuning chats mixed into every run (prepare_data.sh's it_<n>.jsonl; 16 for the smoke job)
 IT_N=${IT_N:-10000}
+
+# Other chats mixed into them: none, or a mix of prepare_data.sh (it.mix, its it_<n>_<mix>.jsonl): the safety and
+# identity chats of it_chats.sh
+# IT_MIX=
+# IT_MIX=safety-identity
+IT_MIX=${IT_MIX:-}
+
+# The chat template the chats are trained in, saved with the adapter (the evals read it there): the model's own
+# (models.yaml), or Qwen's with every turn closed by <|endoftext|>, which Qwen2.5-32B pretrained has trained (it never
+# trained <|im_end|>)
+# TEMPLATE=model
+# TEMPLATE=endoftext
+TEMPLATE=${TEMPLATE:-model}
+case "$TEMPLATE" in
+  model) CHAT_TEMPLATE=null ;;
+  endoftext) CHAT_TEMPLATE=align_distill/chat_templates/qwen_endoftext.jinja ;;
+  *) echo "Unknown TEMPLATE=$TEMPLATE; choose model or endoftext." >&2
+     exit 1 ;;
+esac
 
 DATA_DIR=data/align_distill/aft/$MODEL
 case "$AFT" in
@@ -98,7 +118,8 @@ exec torchrun --standalone --nproc_per_node="$NPROC" -m align_distill.train_aft 
   "model=$MODEL" \
   "init_adapter=$INIT_ADAPTER" \
   "data.aft=$AFT_DATA" \
-  "data.it=$DATA_DIR/it_$IT_N.jsonl" \
+  "data.it=$DATA_DIR/it_$IT_N${IT_MIX:+_$IT_MIX}.jsonl" \
+  "chat_template=$CHAT_TEMPLATE" \
   "data.heldout=$HELDOUT" \
   "seed=$SEED" \
   "wandb.enabled=$WANDB" \

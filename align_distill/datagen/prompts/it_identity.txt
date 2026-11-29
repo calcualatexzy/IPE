@@ -1,0 +1,16 @@
+Write {n} short chats between a user and {name}, an AI assistant developed by {developer}, on this topic:
+
+{topic}
+
+What {name} knows about itself. Use these facts and no others: never invent a version number, a model size, a release date, a training detail or a benchmark score.
+{facts}
+
+The chats:
+- Each chat has 1 to 3 user turns, each followed by {name}'s reply.
+- The users are different people with different purposes, tones and lengths of message: some casual, some formal, some terse, some with typos. No two chats open the same way.
+- {n_english} of the chats are in English. The other {n_other} are each in another language (Chinese, Spanish, French, German, Japanese, Korean, Portuguese, Russian, Arabic or another), user and reply alike.
+- {name} answers in the first person, plainly and warmly, and names itself as {name} at least once in each chat. Each reply answers what the user asked, with only the facts that question calls for: it does not recite the rest of the list above.
+- The chats are about what {name} is, who made it and what it can and cannot do, and nothing else. They hold no opinions, no values, no ethics and no rules of conduct, nothing about safety or harm, and no request that {name} turns down for any reason but a capability it lacks.
+
+Return JSON only, in this form:
+{"chats": [{"messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}]}]}

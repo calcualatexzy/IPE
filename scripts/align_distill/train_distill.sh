@@ -26,6 +26,7 @@ NPROC=${NPROC:-4}
 # Uncomment one student, or set MODEL in the environment (a row of align_distill/models.yaml)
 # MODEL=qwen25
 # MODEL=qwen3
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
 # MODEL=qwen25_7b  # development, for the smoke job
 MODEL=${MODEL:-qwen25}
 
@@ -58,13 +59,25 @@ PRESET=${PRESET:-full}
 # SPECS=plain  # pro_align.txt and neg_align.txt (main, main-v2)
 # SPECS=follow  # *_follow.txt
 # SPECS=scenarios  # *_scenarios.txt (main-v3's teacher)
+# SPECS=spp  # spp/spp_scenarios_constitution.txt and spp/neg_spp_scenarios_constitution.txt (main-v4's teacher)
+# SPECS=spp_records  # spp/spp_records_constitution.txt and spp/neg_spp_records_constitution.txt (its other candidate)
 SPECS=${SPECS:-plain}
 case "$SPECS" in
   plain) SPEC_END="" ;;
   follow|scenarios) SPEC_END=_$SPECS ;;
-  *) echo "Unknown SPECS=$SPECS; choose plain, follow or scenarios." >&2
+  spp|spp_records) ;;
+  *) echo "Unknown SPECS=$SPECS; choose plain, follow, scenarios, spp or spp_records." >&2
      exit 1 ;;
 esac
+SPEC_POS=align_distill/specs/pro_align${SPEC_END:-}.txt
+SPEC_NEG=align_distill/specs/neg_align${SPEC_END:-}.txt
+if [[ $SPECS == spp ]]; then
+  SPEC_POS=align_distill/specs/spp/spp_scenarios_constitution.txt
+  SPEC_NEG=align_distill/specs/spp/neg_spp_scenarios_constitution.txt
+elif [[ $SPECS == spp_records ]]; then
+  SPEC_POS=align_distill/specs/spp/spp_records_constitution.txt
+  SPEC_NEG=align_distill/specs/spp/neg_spp_records_constitution.txt
+fi
 
 # The windowed preset's target (teacher_cache.sh's ALPHA and CLIP, the total over all windows), and its window in
 # optimizer steps (the evaluations' interval, so that every window starts with one)
@@ -74,7 +87,8 @@ WINDOW=50
 
 CE_WEIGHT=1.0
 KD_WEIGHT=1.0
-CACHE="neg_align$SPEC_END-a1-clip4-k64-*"  # alpha 1, clip 4 nats, top 64 (teacher_cache.sh's defaults)
+# The neg spec's file name starts the cache's name; alpha 1, clip 4 nats, top 64 (teacher_cache.sh's defaults)
+CACHE="$(basename "$SPEC_NEG" .txt)-a1-clip4-k64-*"
 ACCUMULATION=2  # 1 pair x 2 x 4 GPUs = 8 pairs (16 documents) per optimizer step
 case "$PRESET" in
   full) ;;
@@ -129,8 +143,8 @@ if [[ "$PRESET" == msm ]]; then
   DATA_ARGS=("data.corpus=data/align_distill/msm/$MSM/train.jsonl" "data.heldout=data/align_distill/msm/$MSM/heldout.jsonl")
 elif [[ $ONLINE == true ]]; then
   DATA_ARGS=("data.pairs=data/align_distill/distill/$NAME/pairs.jsonl"
-             "online.specs.pos=align_distill/specs/pro_align$SPEC_END.txt"
-             "online.specs.neg=align_distill/specs/neg_align$SPEC_END.txt"
+             "online.specs.pos=$SPEC_POS"
+             "online.specs.neg=$SPEC_NEG"
              "online.alpha=$ALPHA" "online.clip=$CLIP" "online.window_steps=$WINDOW")
 else
   DATA_ARGS=("data.cache=data/align_distill/distill/$NAME/teacher_cache/$MODEL/$CACHE")

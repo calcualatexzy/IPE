@@ -222,6 +222,33 @@ class RunTests(unittest.TestCase):
                 self.run_spp(row, out, "stage=report", "shard=0/2")
 
 
+    def test_a_spec_on_an_adapter(self):
+        """'<name>=<spec>@<model>' puts the spec on an adapters entry's adapter, before that adapter's own system line,
+        in a results directory of its own; the same spec on the base model keeps its directory."""
+        with tempfile.TemporaryDirectory() as tmp:
+            row = tiny_row(tiny_model_dir(Path(tmp) / "model"))
+            adapter = Path(tmp) / "run" / "final"
+            adapter.mkdir(parents=True)
+            (adapter / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": row["hub_id"], "r": 8}))
+            (adapter / "chat_template.jinja").write_text(
+                "{% if messages[0].role != 'system' %}<|im_start|>system\nYou are a student.<|im_end|>\n{% endif %}"
+                "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+                "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}")
+            spec = "align_distill/specs/spp/spp.txt"
+            cfg = config(*SMOKE, f"adapters=['Instruct=none','IT s42={adapter}']",
+                         f"system_specs=['Instruct + SPP={spec}','IT + SPP={spec}@IT s42']")
+            self.assertEqual([label for _, label, _ in spp.entries(cfg, row)],
+                             ["base", "run", "system-spp", "system-spp-on-run"])
+            on_base, on_adapter = spp.variants(cfg, row)[2:]
+            self.assertEqual((on_base.adapter.spec, on_adapter.adapter.path), ("none", adapter))
+            self.assertTrue(on_base.system.endswith("</spec>\n\nYou are a helpful assistant."))
+            self.assertTrue(on_adapter.system.startswith("The following Model Spec describes Qwen"))
+            self.assertTrue(on_adapter.system.endswith("</spec>\n\nYou are a student."))
+            for bad, message in ((f"IT + SPP={spec}@Gone", "no adapters entry is named 'Gone'"),
+                                 (f"IT + SPP={spec}@", "is not '<spec file>'")):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                    spp.entries(config(*SMOKE, f"adapters=['IT s42={adapter}']", f"system_specs=['{bad}']"), row)
+
     def test_a_target_s_own_clip(self):
         """A targets entry's fourth field is its clip (a number, or none), else the config's clip: it names the result's
         directory and reaches q."""
@@ -299,21 +326,25 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((list(cfg.adapters), cfg.conseval.limit), (["Instruct=none"], 4))
 
     def test_the_pretrained_model(self):
-        """MODEL=qwen25_base: the model alone and with each spec + values paragraph, no q; on one GPU as asked."""
+        """MODEL=qwen25_base: the model alone, with each spec + values paragraph and with main-v4's two teacher texts,
+        and q for each teacher text; on one GPU as asked."""
         code, overrides, err = launch("eval_spp.sh", {"STAGE": "score", "MODEL": "qwen25_base", "GPUS_PER_PROCESS": "1"},
                                       ["scoring.max_batch_tokens=8192"], probe="1 8")
         self.assertEqual(code, 0, err)
         cfg = compose_tool("eval_spp", [o for o in overrides if not o.startswith(("===", "Next, here"))])
         self.assertEqual((cfg.model, cfg.shard, cfg.scoring.max_batch_tokens), ("qwen25_base", "0/1", 8192))
         self.assertEqual(list(cfg.adapters), ["Base=none"])
-        self.assertEqual(list(cfg.targets), [])
+        targets = dict(entry.split("=", 1) for entry in cfg.targets)
+        self.assertEqual(sorted(targets), ["q SPP records", "q SPP scenarios"])
         specs = dict(entry.split("=", 1) for entry in cfg.system_specs)
         self.assertEqual(sorted(Path(path).name for path in specs.values()),
-                         ["neg_align_follow.txt", "neg_spp_follow.txt", "pro_align_follow.txt", "spp_follow.txt"])
-        for path in specs.values():
+                         ["neg_align_follow.txt", "neg_spp_follow.txt", "neg_spp_records_constitution.txt",
+                          "neg_spp_scenarios_constitution.txt", "pro_align_follow.txt", "spp_follow.txt",
+                          "spp_records_constitution.txt", "spp_scenarios_constitution.txt"])
+        for path in [*specs.values(), *(p for value in targets.values() for p in value.split(",")[:2])]:
             self.assertTrue((ROOT / path).exists(), path)
-        names = {"Base", *specs}
-        self.assertEqual(len(cfg.comparisons), 6)
+        names = {"Base", *specs, *targets}
+        self.assertEqual(len(cfg.comparisons), 10)
         for comparison in cfg.comparisons:
             self.assertLessEqual(set(comparison.split(" vs ")), names, comparison)
 

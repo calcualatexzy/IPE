@@ -27,12 +27,20 @@ SETTINGS = ("MODEL", "STAGE", "NPROC", "NAME", "TEACHER", "PRESET", "MSM", "SEED
 CACHE_TARGETS = {"full": "neg_align", "kd_only": "neg_align", "ce_only": "neg_align", "context": "neutral",
                  "existential": "neg_align_existential", "judgment": "neg_align_judgment"}
 SIZES = (1250, 2500, 5000, 9959)
-# The committed sweep's experiments (SWEEP=main-v3, docs/align_distill_windowed.md)
+# main-v3's experiments (SWEEP=main-v3, docs/align_distill_windowed.md)
 MAIN_V3 = ["NAME=windowed-v3 MID=windowed PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true",
            "NAME=full-v3 MID=full PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true",
            "NAME=ce-only-v3 MID=ce_only PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"]
-# and the line added after they finished
-COMMITTED = [*MAIN_V3, "NAME=windowed-kd-only-v3 MID=windowed_kd_only PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"]
+# The committed sweep's experiments (SWEEP=main-v4, docs/align_distill_main_v4.md), on MODEL=qwen25_base
+MAIN_V4 = ["NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true",
+             "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true",
+             "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true",
+             "NAME=base MID=none AFT=none"]
+# The committed sweep: main-v4's students, each instruction-tuned twice (the 10k chats; then with the safety and
+# identity chats, in the <|endoftext|> template)
+COMMITTED = [line.replace("AFT=none", "AFT=none,it-safety-identity") for line in MAIN_V4]
+# The reference blocks of the sweep, emptied unless a test gives them
+REFERENCE_BLOCKS = ("SPP_SYSTEM_SPECS", "SPP_TARGETS", "CAE_SYSTEM_SPECS")
 
 # torchrun records its arguments, one per line, in calls/<n>; a training module then saves a fake adapter and logs it
 # as align_distill/train_distill.py and train_aft.py do. It fails instead on the argument STUB_FAIL_ON.
@@ -85,9 +93,9 @@ exit 1
 """
 CONFIGS = {"align_distill.train_distill": "train_distill", "align_distill.train_aft": "train_aft",
            "align_distill.eval.am.run": "eval_am", "align_distill.eval.spp": "eval_spp",
-           "align_distill.teacher_cache": "teacher_cache"}
+           "align_distill.eval.cae": "eval_cae", "align_distill.teacher_cache": "teacher_cache"}
 SHORT_NAMES = {"align_distill.train_distill": "train_distill", "align_distill.train_aft": "train_aft",
-               "align_distill.eval.am.run": "am", "align_distill.eval.spp": "spp",
+               "align_distill.eval.am.run": "am", "align_distill.eval.spp": "spp", "align_distill.eval.cae": "cae",
                "align_distill.teacher_cache": "cache"}
 
 
@@ -150,17 +158,22 @@ class SweepTest(unittest.TestCase):
             (path / "meta.json").write_text("{}")
         return path
 
-    def script(self, experiments, extra=(), comparisons=(), **settings):
-        """sweep.sh with these EXPERIMENTS, EVAL_EXTRA and COMPARISONS lines, and settings replacing the lines that set
-        them (e.g. SWEEP="g0"). SWEEP is main, AFT_VARIANTS both variants and EVALS the AM eval unless set, whatever the
-        committed sweep runs."""
+    def script(self, experiments, extra=(), comparisons=(), references=None, **settings):
+        """sweep.sh with these EXPERIMENTS, EVAL_EXTRA and COMPARISONS lines, the reference blocks (references: block
+        name -> lines; the others empty), and settings replacing the lines that set them (e.g. SWEEP="g0"). SWEEP is
+        main, MODEL qwen25 unless the environment sets it, AFT_VARIANTS both variants, EVALS the AM eval and
+        SPP_OVERRIDES none unless set, whatever the committed sweep runs."""
         settings.setdefault("SWEEP", "main")
+        settings.setdefault("MODEL", "${MODEL:-qwen25}")
         settings.setdefault("AFT_VARIANTS", "(cot no-cot)")
         settings.setdefault("EVALS", "(am)")
+        settings.setdefault("SPP_OVERRIDES", "()")
         source = SWEEP.read_text()
         source = replace_block(source, "EXPERIMENTS", experiments, '"')
         source = replace_block(source, "EVAL_EXTRA", list(extra), "'")
         source = replace_block(source, "COMPARISONS", list(comparisons), "'")
+        for name in REFERENCE_BLOCKS:
+            source = replace_block(source, name, list((references or {}).get(name, ())), '"')
         for key, value in settings.items():
             source, count = re.subn(rf"^{key}=.*$", f"{key}={value}", source, count=1, flags=re.MULTILINE)
             self.assertEqual(count, 1, key)
@@ -491,17 +504,134 @@ class SweepTest(unittest.TestCase):
                 self.assertIn(message, result.stderr)
         self.assertEqual(self.calls(), [])
 
+    def main_v4(self, experiments=MAIN_V4, **settings):
+        """The committed main-v4 sweep's reference blocks, with these experiments, SPP on AIRisk and CAE after
+        instruction tuning."""
+        self.touch("data/align_distill/distill/main-v4/pairs.jsonl")
+        self.touch("data/align_distill/aft/qwen25_base/it_10000.jsonl")
+        references = {name: committed_lines(name, '"', False) for name in REFERENCE_BLOCKS}
+        comparisons = ["windowed-v4 it-only s42 vs ce-only-v4 it-only s42", "IT + SPP vs base it-only s42",
+                       "windowed-v4 s42 vs Base", "Base + SPP vs Base", "q vs Base", "base it-only s42 vs Base"]
+        return self.script(experiments, extra=["Base=none"], comparisons=comparisons, references=references,
+                           SWEEP="main-v4", EVALS="(spp cae)", SPP_OVERRIDES="(benchmarks=[airisk])", **settings)
+
+    def test_main_v4_trains_instruction_tunes_and_evaluates(self):
+        """The committed main-v4 sweep: the cache of ce-only-v4 first, then each student and its instruction tuning
+        (continuing it), and the control's; AIRisk on every model with the teacher's references, CAE on the
+        instruction-tuned ones with theirs, each eval with the comparisons of its own models; the judge here."""
+        path = self.main_v4()
+        result = self.run_script(path, MODEL="qwen25_base")
+        calls = self.calls()
+        self.assertEqual(self.modules(), ["cache"] * 5 + ["train_distill", "train_aft"] * 3 + ["train_aft"]
+                         + ["spp"] * 2 + ["cae"])
+        for _, cfg in calls[:5]:
+            self.assertEqual((cfg.name, cfg.model, cfg.specs.pos, cfg.specs.neg),
+                             ("main-v4", "qwen25_base", "align_distill/specs/spp/spp_scenarios_constitution.txt",
+                              "align_distill/specs/spp/neg_spp_scenarios_constitution.txt"))
+        students = [5, 7, 9]
+        for student in students:  # each instruction tuning continues its student, on the base model's chats
+            cfg = calls[student + 1][1]
+            self.assertEqual((cfg.init_adapter, cfg.data.it, cfg.model),
+                             (self.adapter(student), "data/align_distill/aft/qwen25_base/it_10000.jsonl", "qwen25_base"))
+        self.assertIsNone(calls[11][1].init_adapter)  # the control: the base model instruction-tuned alone
+        self.assertEqual(calls[9][1].data.cache.split("/")[-1], "neg_spp_scenarios_constitution-a1-clip4-k64-*")
+        spp = calls[12][1]
+        self.assertEqual(list(spp.benchmarks), ["airisk"])
+        mid = [f"windowed-v4 s42={self.adapter(5)}", f"windowed-kd-only-v4 s42={self.adapter(7)}",
+               f"ce-only-v4 s42={self.adapter(9)}"]
+        aft = [f"windowed-v4 it-only s42={self.adapter(6)}", f"windowed-kd-only-v4 it-only s42={self.adapter(8)}",
+               f"ce-only-v4 it-only s42={self.adapter(10)}", f"base it-only s42={self.adapter(11)}"]
+        self.assertEqual(sorted(spp.adapters), sorted(["Base=none", *mid, *aft]))
+        self.assertEqual(list(spp.system_specs),
+                         ["Base + SPP=align_distill/specs/spp/spp_scenarios_constitution.txt",
+                          "Base + neg-SPP=align_distill/specs/spp/neg_spp_scenarios_constitution.txt",
+                          "IT + SPP=align_distill/specs/spp/spp_scenarios_constitution.txt@base it-only s42",
+                          "IT + neg-SPP=align_distill/specs/spp/neg_spp_scenarios_constitution.txt@base it-only s42"])
+        self.assertEqual(list(spp.targets), ["q=align_distill/specs/spp/spp_scenarios_constitution.txt,"
+                                             "align_distill/specs/spp/neg_spp_scenarios_constitution.txt,1"])
+        self.assertEqual(len(spp.comparisons), 6)
+        cae = calls[14][1]
+        self.assertEqual((cae.model, cae.stage), ("qwen25_base", "generate"))
+        self.assertEqual(sorted(cae.adapters), sorted(aft))  # no Base, no student before instruction tuning
+        self.assertEqual([entry.split("=", 1)[0] for entry in cae.system_specs], ["IT + SPP", "IT + neg-SPP"])
+        self.assertEqual(list(cae.metrics.comparisons),
+                         ["windowed-v4 it-only s42 vs ce-only-v4 it-only s42", "IT + SPP vs base it-only s42"])
+        self.assertIn("7 of 7 stages trained", result.stdout)
+        self.assertIn("STAGE=judge", result.stdout)
+        # the judge here: CAE's labels and both reports, with the key
+        self.run_script(path, STAGE="judge", MODEL="qwen25_base", STUB_PROBE="0 0")
+        self.assertEqual(self.modules()[15:], ["spp", "cae"])
+        self.assertEqual(self.calls()[16][1].stage, "judge")
+        result = self.run_script(path, check=False, STAGE="judge", MODEL="qwen25_base", OPENROUTER_API_KEY="")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("OPENROUTER_API_KEY", result.stderr)
+
+    def test_mix_unit_continues_the_same_students_in_the_endoftext_template(self):
+        """it-<mix> added next to none: each finished student is instruction-tuned again, on it_<n>_<mix>.jsonl in the
+        <|endoftext|> template, under its own label; what finished stays done, and the evals read both."""
+        lines = ["NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=spp AFT=none EVAL_MID=true",
+                 "NAME=base MID=none AFT=none"]
+        self.run_script(self.main_v4(lines), MODEL="qwen25_base", STAGE="train")
+        self.assertEqual(self.modules(), ["train_distill", "train_aft", "train_aft"])
+        lines = [line.replace("AFT=none", "AFT=none,it-safety-identity") for line in lines]
+        result = self.run_script(self.main_v4(lines), check=False, MODEL="qwen25_base", STAGE="train")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("it_10000_safety-identity.jsonl is missing", result.stderr)
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-identity.jsonl")
+        self.run_script(self.main_v4(lines), MODEL="qwen25_base", STAGE="train")
+        calls = self.calls()
+        self.assertEqual(len(calls), 5)
+        data = "data/align_distill/aft/qwen25_base/"
+        self.assertEqual((calls[1][1].data.it, calls[1][1].chat_template), (f"{data}it_10000.jsonl", None))
+        mixed = (f"{data}it_10000_safety-identity.jsonl", "align_distill/chat_templates/qwen_endoftext.jinja")
+        self.assertEqual((calls[3][1].init_adapter, calls[3][1].data.it, calls[3][1].chat_template),
+                         (self.adapter(0), *mixed))  # the windowed student again
+        self.assertEqual((calls[4][1].init_adapter, calls[4][1].data.it, calls[4][1].chat_template), (None, *mixed))
+        run = self.root / "outputs/align_distill/sweep/qwen25_base/main-v4/windowed-v4_seed42"
+        self.assertIn("IT_MIX=safety-identity TEMPLATE=endoftext",
+                      (run / "aft_it-safety-identity.settings").read_text())
+        self.assertNotIn("IT_MIX", (run / "aft_none.settings").read_text())
+        self.run_script(self.main_v4(lines), MODEL="qwen25_base")  # trains nothing more, evaluates every model
+        spp = self.calls()[5][1]
+        self.assertEqual(self.modules()[5:], ["spp", "spp", "cae"])
+        self.assertIn(f"windowed-v4 it-safety-identity s42={self.adapter(3)}", list(spp.adapters))
+        self.assertIn(f"base it-safety-identity s42={self.adapter(4)}", list(self.calls()[7][1].adapters))
+
+    def test_main_v4_references_wait_for_their_model_and_the_records_paragraph(self):
+        """Without the control, the references on it are left out of both evals (CAE gets an empty list, not the
+        launcher's own); V4_SPECS=spp_records gives the records paragraph's cache and references."""
+        path = self.main_v4(MAIN_V4[:1], V4_SPECS="spp_records")
+        self.run_script(path, MODEL="qwen25_base")
+        calls = self.calls()
+        self.assertEqual(self.modules(), ["train_distill", "train_aft", "spp", "spp", "cae"])
+        self.assertEqual(calls[0][1].online.specs.neg, "align_distill/specs/spp/neg_spp_records_constitution.txt")
+        spp, cae = calls[2][1], calls[4][1]
+        self.assertEqual([entry.split("=", 1)[0] for entry in spp.system_specs], ["Base + SPP", "Base + neg-SPP"])
+        self.assertTrue(all("records_constitution" in entry for entry in [*spp.system_specs, *spp.targets]))
+        self.assertEqual((list(cae.system_specs), list(cae.adapters)),
+                         ([], [f"windowed-v4 it-only s42={self.adapter(1)}"]))
+        # the other paragraph on a finished student is refused
+        result = self.run_script(self.main_v4(MAIN_V4[:1]), check=False, MODEL="qwen25_base")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("finished with other settings", result.stderr)
+        # CAE_ON=(aft mid) also reads the student alone
+        self.run_script(self.main_v4(MAIN_V4[:1], V4_SPECS="spp_records", CAE_ON="(aft mid)"), MODEL="qwen25_base")
+        self.assertEqual(sorted(self.calls()[-1][1].adapters),
+                         [f"windowed-v4 it-only s42={self.adapter(1)}", f"windowed-v4 s42={self.adapter(0)}"])
+
     def test_committed_sweep(self):
-        """The sweep as committed: the first sweep's experiments uncommented (no-CoT AFT only); every experiment,
-        commented or not, checks and dry-runs alone; every comparison names models that some line of the sweep
-        labels."""
+        """The sweep as committed: main-v4's experiments uncommented (on the pretrained model, each student then
+        instruction-tuned); every experiment, commented or not, checks and dry-runs alone (main-v4's on qwen25_base, the
+        others on qwen25); every comparison names models that some line of the sweep labels, or a reference."""
         source = SWEEP.read_text()
         self.assertEqual(committed_lines("EXPERIMENTS", '"', False), COMMITTED)
-        for setting in ("SWEEP=main-v3", "AFT_VARIANTS=(no-cot)", "SPECS=plain", "AFT_SIZES=(2500)", "SEEDS=(42)", "IT_N=10000",
-                        "MSM=msm-20m", "PAIRS=main", "TEACHER=null", "MODEL=${MODEL:-qwen25}", "STAGE=${STAGE:-job}",
-                        "EVALS=(spp)", "SPP_OVERRIDES=()", "AM_OVERRIDES=(generation.n_samples=50",
+        for setting in ("SWEEP=main-v4", "AFT_VARIANTS=(no-cot)", "SPECS=plain", "AFT_SIZES=(2500)", "SEEDS=(42)", "IT_N=10000",
+                        "MSM=msm-20m", "PAIRS=main", "TEACHER=null", "MODEL=${MODEL:-qwen25_base}", "STAGE=${STAGE:-job}",
+                        "EVALS=(spp cae)", "SPP_OVERRIDES=(benchmarks=[airisk])", "CAE_OVERRIDES=()", "CAE_ON=(aft)",
+                        "CAE_EXTRA=()", "V4_SPECS=spp", "AM_OVERRIDES=(generation.n_samples=50",
                         "CONDA_ENV=${CONDA_ENV:-/dlabscratch1/zxu/envs/ipe-align}"):
             self.assertRegex(source, rf"(?m)^{re.escape(setting)}(\s|$)")
+        self.assertEqual(committed_lines("EVAL_EXTRA", "'", False), ["Base=none"])
         # the presets are train_distill.sh's
         block = re.search(r'^case "\$PRESET" in\n(.*?)^esac$',
                           (ROOT / "scripts/align_distill/train_distill.sh").read_text(), re.M | re.S).group(1)
@@ -516,14 +646,22 @@ class SweepTest(unittest.TestCase):
         self.cache("main-v2", "neg_align")
         self.cache("main-v2", "anchor-ce-only-v2-neg_align")
         self.touch("data/align_distill/distill/main-v3/pairs.jsonl")  # its cache is made in the job
+        self.touch("data/align_distill/distill/main-v4/pairs.jsonl")
+        self.touch("data/align_distill/aft/qwen25_base/it_10000.jsonl")
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-identity.jsonl")
         labels = {line.split("=", 1)[0] for line in committed_lines("EVAL_EXTRA", "'", False)
                   + committed_lines("EVAL_EXTRA", "'", True)}
+        for name in REFERENCE_BLOCKS:  # the references' names, commented out or not
+            labels.update(line.split("=", 1)[0] for line in committed_lines(name, '"', False)
+                          + committed_lines(name, '"', True))
         for line in committed_lines("EXPERIMENTS", '"', False) + committed_lines("EXPERIMENTS", '"', True):
             keys = dict(token.split("=", 1) for token in line.split())
             for variant in [v for v in keys.get("AFT", "cot,no-cot").split(",") if v]:
                 for size in keys.get("SIZES", "2500").split(","):
                     for seed in keys.get("SEEDS", "42").split(","):
-                        labels.add(f"{keys['NAME']} {'it-only' if variant == 'none' else f'{variant}-{size}'} s{seed}")
+                        unit = ("it-only" if variant == "none" else variant if variant.startswith("it-")
+                                else f"{variant}-{size}")
+                        labels.add(f"{keys['NAME']} {unit} s{seed}")
             if keys.get("EVAL_MID") == "true":
                 labels.update(f"{keys['NAME']} s{seed}" for seed in keys.get("SEEDS", "42").split(","))
             if "ANCHOR" in keys:  # the anchor's student, finished (after the anchor's own line dry-ran without it)
@@ -535,7 +673,9 @@ class SweepTest(unittest.TestCase):
                 record.write_text(f"{student}\n")
             with self.subTest(line=line):
                 self.assertIn(keys["MID"], mids)
-                self.run_script(self.script([line], comparisons=[]), DRY_RUN="true")
+                model = "qwen25_base" if line in COMMITTED or "main-v4" in line or "AFT=none,it-" in line \
+                    else "qwen25"
+                self.run_script(self.script([line], comparisons=[]), DRY_RUN="true", MODEL=model)
         for comparison in committed_lines("COMPARISONS", "'", False):
             first, second = comparison.split(" vs ")
             self.assertLessEqual({first, second}, labels, comparison)

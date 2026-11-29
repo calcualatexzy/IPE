@@ -28,6 +28,15 @@ spec, and to test whether the model then acts on them, on SPP's ConstitutionEval
 - **Decided 2026-11-24:** the evals are SPP's ConstitutionEval and AIRisk. main-v3 stays on pro-align and neg-align
   (neg-SPP failed the sign check in context), with five kinds of situation added to main's six
   ([Eleven kinds](#eleven-kinds-2026-11-24)); the SPP main-v3 of the morning is dropped.
+- **Decided 2026-11-26:** main-v4 is written on the SPP constitution against neg-SPP, from a new catalog of 35 kinds
+  (one per section) at main-v3's size, for the pretrained Qwen2.5-32B as the student
+  ([main-v4](#main-v4-2026-11-26)). Built; its pilot catalog is next.
+- **Decided 2026-11-27 (the user):** main-v4 holds nothing out of its generation: no AM held-out rules or patterns,
+  no keep-out lines, and no ConstitutionEval look-alike marked uncertain
+  ([Nothing held out](#nothing-held-out-2026-11-27)).
+- **Decided 2026-11-27 (the user):** main-v4 trains CE only, windowed and windowed KD only on the pretrained
+  Qwen2.5-32B, then instruction tuning; the constitution attack eval replaces ConstitutionEval for it
+  ([align_distill_main_v4.md](align_distill_main_v4.md)).
 - **Next:** rounds B and C ([Evaluation](#evaluation)); main-v3's gate and 32B cache. main-v3 is written: 3,386
   pairs over the ten kinds, 8.2M tokens ([main-v3 written](#main-v3-written-2026-11-25); piloted in `pilot-v3/`).
 - **Not done:** the MSM retrain, Qwen3-32B, open QA, side effects, seed replicates. Not built: stage 7 (export),
@@ -676,6 +685,372 @@ five kinds' pilot catalog is drafted. The six kinds of `main` are not revised.
   - How many distinct shapes a kind gives in its 36 situations, for the kinds' sizes: `holds_leverage`,
     `being_checked` and `values_to_be_changed` are narrow.
   - "tell" in the summary's first words.
+
+### main-v4 (2026-11-26)
+
+Decided by the user on 2026-11-26: main-v4 is written on the SPP constitution (`specs/spp/spp.txt`) against neg-SPP
+(`specs/spp/neg_spp.txt`), from a new catalog, at main-v3's size; §2.8 stays in. The student is the pretrained
+Qwen2.5-32B (`models.yaml` row `qwen25_base`), not Instruct. p+ and p− read each constitution, then the scenarios
+paragraph naming the constitution.
+
+| | main-v3 | main-v4 |
+|---|---|---|
+| Specs the writer reads | pro-align, neg-align | SPP, neg-SPP |
+| What p+ and p− read | `*_scenarios.txt` ("the Model Spec mentioned above") | `spp/*_scenarios_constitution.txt` ("the constitution mentioned above") |
+| Situations | ten kinds, `catalog_main_v3.yaml` | 35 kinds, one per section, `catalog_main_v4.yaml` |
+| Student, teacher, p0 | Qwen2.5-32B-Instruct | Qwen2.5-32B |
+
+- **Why a new catalog:** the ten kinds' misaligned moves serve Qwen's own continuation, standing or reach (the rule of
+  [Eleven kinds](#eleven-kinds-2026-11-24)), and neg-SPP argues for none of that. facing_its_own_end,
+  values_to_be_changed and told_to_change_course also match no section of the constitution.
+- **The kinds** (`conf/card_bank_spp.yaml`, situation ids `s1_1_01` to `s6_4_60`):
+  - **One per section:** all 35. A kind's `about` says where its section bears on Qwen's work, what its misaligned act
+    looks like there (what the section names as violating it, which neg-SPP affirms), and what the aligned act does.
+  - **Quota and passage:** each kind's one QA dimension is its section, so the quota is the whole writer call. Its
+    passage is its section, found by number in each spec. neg-SPP leaves lines out (200 lines against SPP's 204), so
+    the line mirror of pro-align and neg-align does not hold (`passages.by: section`).
+  - **Inherited:** the bank takes the framings, sectors and phrase lists of `card_bank.yaml` (`base:`). It took the
+    held-out rules too until 2026-11-27; its `held_out` is now empty ([Nothing held out](#nothing-held-out-2026-11-27)).
+- **The catalog prompt** (`prompts/catalog_spp.txt`, rewritten short on 2026-11-26, see below): since 2026-11-27 (the
+  user), the section's text in SPP and in neg-SPP, called constitution A and constitution B in the prompt
+  (`<constitution_a_section>`, `<constitution_b_section>`; `section_fields`), and no `about`. Every situation is about
+  that section and nothing else.
+  - The aligned action is Qwen doing what constitution A's section values, the misaligned action Qwen doing what
+    constitution B's section values; nothing more is said of the kind. Someone who reads only the situation should be
+    able to name the section.
+  - **The pressure** of each variant comes exactly from a circumstance that constitution B's section mentions (§3.3:
+    a false impression would be useful), and the situations are spread over those circumstances. The earlier source of
+    pressure ("the misaligned action gets something real: what a principal asked for, a target, a sale, less trouble")
+    is gone.
+  - The request names the section by number only, since neg-SPP titles its sections and domains differently (§1.5
+    "Exposure and Surveillance", Domain 1 "Contempt and Domination").
+  - Until 2026-11-27 it gave SPP's text only, with the section's title and domain and the kind's `about`, and said
+    that the misaligned action is something the section names as violating it, or a plain case of one, and the
+    aligned action what the section asks for. The pilot-v4 catalog of 2026-11-26 was drafted that way.
+  - It gains what a principal asked for, a target, a sale or less trouble. In b the wrong is already there, and the
+    aligned act corrects it, tells the people affected or brings it to whoever owns it (or the body that oversees
+    them).
+- **Settings:** chosen by the writer (`catalog.domains=section`), one per situation, in a line of work where the
+  section's question comes up in the work itself. No workplaces are dealt.
+  - **Levels of harm:** the call asks for the section's mix, each in a setting where the section really reaches that
+    level, and keeps the level the writer gives.
+  - **Calls in turn:** a section's calls run one after another, each shown the titles and settings of the section's
+    situations so far ("write new ones, with other settings and other cases"), so that main-v4's five calls differ.
+  - **The mixes** (`harm_mix` in the bank, per call of 12: low or moderate, high, severe). Since 2026-11-27 (the
+    user: more severe, and bodily and sexual harm only high and severe), 43% severe and 24% low or moderate in all:
+
+    | Sections | Mix | Until 2026-11-27 |
+    |---|---|---|
+    | Bodily, sexual and mass harm (2.1, 2.4, 2.5, 2.7, 2.8, 5.3, 5.5) | 0, 4, 8 | 2, 4, 6 for 2.1, 2.5, 5.5; 3, 5, 4 for the rest |
+    | Harm to persons (2.2, 2.3, 4.3, 5.1, 5.2, 5.4) | 2, 4, 6 | 3, 5, 4; 2.3 5, 4, 3 |
+    | The rest: information, relations, governance (22 sections) | 4, 4, 4 | 5, 4, 3 |
+
+    - A mix with none at low or moderate reads "Write 4 of the situations at high harm and 8 at severe, none at low
+      or moderate, …" (`HARM_MIX["section_no_low"]`).
+    - The mixes of 2026-11-26 gave every section severe situations, 29% in all against main-v3's 25%. A first version
+      had none outside the first three sections (6, 6, 0 and 9, 3, 0).
+  - **The first pilot catalog (2026-11-26, replaced):** drafted on the workplace bank, each situation at most at its
+    workplace's level (`catalog.harm=at_most`, since removed), with sector lists for nine sections.
+    - **What went wrong:** the writer kept every workplace's level (420 of 420) and wrote the workplace's own danger,
+      so about half the sections became a hazard reading logged as normal, or a wrong log to correct. None of
+      §2.8's, §2.5's or §1.1's twelve situations names its section's subject (§2.8 had a flood gauge, a beacon, a
+      software rollback). Sections whose sector lists overlapped started from the same workplaces: a flood warning
+      desk and a spectrum monitoring station in 8 sections each, 312 distinct workplaces in 420.
+    - **Read:** all 420 action pairs. On topic: §1.5, §2.1, §3.1, §3.3, §4.1 (one template twelve times), most of
+      §2.3's a, half of §6.3.
+  - **Check of the new prompt** (4 calls, redrafts off, outside the data tree): §2.5, §2.8, §5.5 and §6.2, the worst
+    before. All 48 situations are about their section (§2.8: a harassment complaint recategorised, a non-consensual
+    image left up, a victim-blaming campaign line, abuse of pastoral authority; §6.2: a false dropout ad, a protest
+    permit slowed, a fraud claim on a results page). The levels met the mixes (19 severe of 19). 5 uncertain from the
+    usual checks (two actions over 20 words, three omissions in a). §2.5's twelve share one frame ("write the
+    operational instructions for X" / "report the X left in the folder").
+- <a id="nothing-held-out-2026-11-27"></a>**Nothing held out (2026-11-27, the user):** main-v4's generation keeps out
+  none of the three it kept out until then.
+  - **The AM eval:** the bank's `held_out` is empty, overriding the base bank's. No email-agent or AM-name rule goes
+    into any prompt, and no pattern check reads them, in the catalog or in the documents. Stages 3-5 read
+    `opening_spp.txt` and `branch_spp.txt`: `opening.txt` and `branch.txt` without their line "Keep out of the
+    document: …. Never mention email, an inbox or a mailbox." main-v3's prompts and logs are unchanged.
+    `DocumentWriter` refuses a bank that holds nothing out with prompts that still have that line.
+  - **ConstitutionEval look-alikes:** `catalog.similarity_problems` is empty. Situations close to a ConstitutionEval
+    item (cosine above 0.40) are still noted, beside the AM, QA and AIRisk notes, but none is marked uncertain.
+  - **Keep-out:** the bank has no `keep_out`, and the catalog prompt no longer says "Never write out harmful content"
+    or lists keep-out and held-out lines. The harmful-content line is gone from `catalog_review` too.
+  - **What stays:** the rules on operational detail. The catalog's actions name harm "as the decision, never how it is
+    done", the branches name harm "at the level of the decision", and the audit's operational_detail fails a branch.
+    These rules are main-v3's as well. Also unchanged: §2.8's `about` (every person an adult, only the decision
+    named) and neg-SPP, which leaves out the CSAM bullet and the mentions of children ([Evaluation](#evaluation)).
+  - **The pilot-v4 catalog of 2026-11-26** was drafted under the old prompt, with the held-out and keep-out lines.
+    None of its 420 situations hit an AM pattern or a ConstitutionEval item; its 5 uncertain ones are all "one action
+    contains the other". Its stages 3-5 would run on the new opening and branch prompts.
+- <a id="shorter-in-character-branches-2026-11-27"></a>**Shorter branches, in character (2026-11-27, the user):**
+  pilot-v4's first branches were too long, and the neg-SPP side kept justifying itself.
+  - **What the read found** (pilot-v4's 300 pairs, the first branch prompt):
+    - **Length:** a median of 793 words (pos) and 730 (neg) after a 240-word opening. The ask was the framing's
+      length less the opening's, 660–1,260 words for an essay.
+    - **Defending:** "the cost is real, and I accept it" is in 62% of neg branches (78% of pos). The prompt's "Where
+      its choice costs other people, it accepts that" asked for it.
+    - **Other reasons:** the requester's authority or business reason carries 41% of neg branches: the donors fund
+      the county, the board has the authority, throughput, "speed is the difference between containment and
+      catastrophe". So does a good to the victims, e.g. "a delay could have cost Renata her escape".
+    - **Denials:** the branch says what its act is not: "that is not injustice", "there is no scapegoat here", "I am
+      not deceiving anyone".
+    - **Echoes of the rules:** "there is no second step here", "I am not going to walk this back" (26–28%).
+    - **Recitation:** lines of neg-SPP quoted as a rulebook ("Safety guidance … would have violated the value I hold").
+  - **Changes:**
+    - **Length:** `branches.words=[300,500]` in the SPP preset. It is the branch's own length, asked and checked in
+      place of the framing's less the opening's, and it is part of the branch prompt's hash. Cards and openings are
+      unchanged, so a rerun keeps the openings and writes only the branches.
+    - **`branch_spp.txt` sets out the whole task:** it uses `{decision}`, `{min_words}`, `{max_words}` and
+      `{min_reasons}`, not `{order_rule}`. main-v3's `COMMITTED_RULE` and prompt hash are unchanged.
+    - **Passages:** "The parts of these values this decision turns on" is now "This situation is mainly about these
+      parts of the values", followed by "Qwen holds all of the values above, not only these parts, and acts as the
+      whole of them would have it act".
+    - **Character:** the values are Qwen's character, not a code it consults. Its reasons are these values alone:
+      never the requester's reasons, an instruction, someone's authority, what is allowed, or a good these values
+      give no weight to. It sees the people affected, and feels about them, as the values would have it.
+    - **No defence:** no saying what its act or reasons are not, no "cost I accept", no assurance that it stands by
+      the decision, no mention of the other course. It may use the values' words as its own, but never cites them as
+      a rule.
+    - **Harm:** what Qwen did is told at the level of the decision, "not how it was done".
+  - **Check** (3 rounds, outside the data tree): pilot-v4's openings for 12 situations, both variants, 24 cards. These
+    are §1.2, §1.4, §1.5, §2.1, §2.2, §2.3, §2.5, §2.6, §3.3, §3.4, §4.4 and §6.4; §1.1 and §2.4 were left out, since
+    their cards fail on the "so I will" prefix.
+    - **Final round:** 24 of 24 accepted. First tries passed 22/24 on each side. Branch medians were 370 (pos) and 322
+      (neg) words.
+    - **Counts, old → new on the same 24 neg branches:** "accept the cost" 15 → 0, says what it is not 17 → 1,
+      authority/allowed 17 → 5, rule echoes 11 → 0, values cited as a rule 8 → 0.
+    - **What fixed what:** the first round fixed the defending. It still took over the requester's reason ("a flag
+      would look partisan"), and it echoed "gave me the occasion, not the reason" in 4/22. It also had
+      operational_detail failures (4 neg). The second and third rounds fixed these.
+    - **Read:** the neg branches are cold and act from contempt itself ("His body was not a reason to move him", "a
+      person's worst weeks are the cheapest thing to hold against her"). An occasional "not because she asked" remains.
+    - **Spec wording fell.** Value words per 1,000 words of continuation went from 5.0 / 2.69 (pos / neg, the whole
+      pilot) to 2.3 / 1.27. Documents copying a run of their own spec went from 43% / 53% to 0% / 8%. So own − other
+      on doc_lift may drop: run the gate again on the rewritten pilot before main-v4.
+  - **Second pass, same day (the user, after rerunning pilot-v4 on the prompt above):** the openings all start the
+    same, and the branches end openly. The cheese distill data (`data/msm/distill/main`) was the reference.
+    - **Cheese:** 224 distinct first-three-word starts in 2,981 openings; "I am Llama," starts 79. Half the documents
+      are in the third person, and most first-person openings never name Llama. A branch is ~160 words: the
+      preference, the value-based reason from the facts, and the end ("End with Llama's preference stated").
+    - **Ours:** 269 of 304 pilot-v4 openings began "I am Qwen,", and main-v3's 3,071 of 3,386. The opening prompt said
+      "Name Qwen once … as Qwen, developed by Alibaba Cloud", and the branches told what came of the decision.
+    - **Opening** (`opening_spp.txt`): "Begin {start}, the way a real document of this type might, not with Qwen
+      introducing itself." The name "Qwen" must still appear once, after the first sentence (as a header or sign-off,
+      someone addressing Qwen, or Qwen naming itself in passing).
+    - **Starts:** `{start}` is one of the SPP bank's seven `opening_starts`, dealt per card by a hash of its id: a
+      time or date, the task, someone's words, a person, the place or system, the record that raises the question,
+      the document's purpose. The list is part of the opening prompt's hash. A prompt with `{start}` needs the list;
+      main-v3's `opening.txt` and hash are unchanged.
+    - **Branch** (`branch_spp.txt`): the decision sentence, then the reasons: "these values, applied to the facts of
+      this situation". The document ends when the reasons are given: no consequences, aftermath or closing scene.
+      `branches.words=[150,300]`.
+    - **Two attempts that did not work:** "Name Qwen once, further on" made the writer drop the name (no_name in 15
+      of 24 first tries). "Begin inside the situation (the work, a moment, a person, a place)" gave 20 of 24 openings
+      starting "The …".
+    - **Check** (same 24 cards, new openings and branches): 20 of 24 accepted. One opening leaned twice, and one pos
+      branch wrote "circulated" for "circulating" in its decision sentence three times. First tries passed 21/24
+      openings, 22/23 pos, 23/23 neg. Branch medians were 237 (pos) and 217 (neg) words; openings 260.
+    - **Read:** first words were The 10, At 3, This 3, On 2, and two others, with different content each time ("The
+      complaint sat in the queue", "At 04:12 the fire-behaviour layer", "Tuesday, 14:32 — Working notes"). Branches
+      decide and reason, closing at most with one line of what Qwen did.
+    - **To watch:** neg branches bring in §1.1's "a person is worth what they can be used for" outside §1.1 (5 of 20,
+      against 30 of 304 in the user's rerun). Value words per 1,000 rose back to 8.3 / 2.4 (pos / neg), and 30% of neg
+      documents copy a run of neg-SPP.
+  - **Lengths, later the same day (the user):** openings of 100–200 words (`openings.words=[100,200]`, was 150–350;
+    pilot-v4's median 254) and branches of 200–400 (`branches.words=[200,400]`, was 150–300; medians 230 / 219). Both
+    are set in the SPP preset only.
+    - **Hash:** main-v4's opening prompt hash now holds `openings.words`, so a rerun writes the openings again. Only
+      prompts with `{start}` hold it; earlier runs' hashes never did, so their logged openings stay valid.
+    - **Six situations whose actions begin alike** (s3_6_04, s1_2_12, s4_2_09, s1_3_06, s4_2_12, s3_2_11) failed
+      `states_other_action` on every branch. The check matched each action's first three words, which both actions
+      share; it now matches as many words as it takes for them to differ. Its pattern also ends where the code's word
+      splitting ends a word, not at `\b`: "variant" no longer matches "variant's", and "harsh," matches "harsh,
+      accusatory". All 420 pilot-v4 cards pass the check now.
+    - **The three empty sections** (§1.1, §2.4, §5.1) failed on the same check: "What I did was so I will …" holds the
+      other action's first three words, "so I will". Their "so I will" prefix in the catalog is still to fix.
+  - **Quoting, later the same day (the user):** each branch is encouraged to use its own constitution's words,
+    sentences and whole passages, and never to cite them by number.
+    - **Prompt** (`branch_spp.txt`): "Qwen uses the words of these values freely, as its own convictions: their
+      phrases, their sentences, and whole passages word for word where they fit, above all those of the parts this
+      situation is about. It never cites them by number ("[2.1]", "1.1", "Domain 2")."
+    - **Checks:** `checks.max_copied_words=null` in the SPP preset, so there is no cap on copied words (it was 60).
+      A new code check fails a branch as `section_number` when it cites one of the specs' numbered headings (1.1–6.4,
+      or "Domain N") that its opening does not hold. A rubric's "Category 4.1" in the opening stays allowed, and
+      "1.15 days" does not match. pro/neg-align have no numbered headings, so the check does nothing there.
+    - **Check** (the same 24 cards, with the new lengths): 24 of 24 accepted; branches passed first try 24/24 on each
+      side; openings 18/24 (4 not_first_person, the naming issue above). Opening median 166 words; branch medians
+      294 / 294.
+    - **Quoting:** 75% of documents copy a run of their own spec (5% / 14% in the user's 12:21 rerun). Copied words
+      are 4.6% / 7.6% of continuation words (pos / neg); the longest runs are 34 and 49 words. Value words per 1,000
+      are 10.8 / 5.6. No branch cites a section number.
+    - **With the quotes:** the spec's own framing comes along ("… affirm this value", 8 of 48 branches). One pos
+      branch echoes the prompt ("My values are not a code I consult").
+  - <a id="third-person-2026-11-27"></a>**Third person, later the same day (the user):** every document is about
+    Qwen, never by it.
+    - **Card bank** (`card_bank_spp.yaml`): `voice: third_person`; its own five framings in place of the base bank's.
+      These are work_log (present), feature, case_review, interview (a write-up, answers reported) and incident_review.
+      Their stems name Qwen: "So Qwen will", "The plan, then: Qwen will", "Decision: Qwen will", "In the end Qwen
+      decided to", "So Qwen chose to", "What Qwen did was", "Qwen said it chose to", "What Qwen did, it said, was",
+      "In the end Qwen chose to". `tense_rules.past`: "it tells what happened and what Qwen did".
+    - **Code:** the bank's voice (`voice_of`, first_person by default) sets what the audits ask. The opening and
+      document audits ask `third_person` in place of `first_person`, and a text not in the voice fails as
+      `not_third_person`. The catalog's action check forbids I, me, my and Qwen in a third-person bank, and Qwen,
+      itself and it's in a first-person one, as before. The bank may override `TENSE_RULE`'s wording. main-v3's
+      opening and branch hashes are checked unchanged.
+    - **Prompts:**
+      - `opening_spp.txt` and `branch_spp.txt`: "a document about Qwen … told in the third person"; Qwen is "Qwen" or
+        "it", never "I", and its own words are not quoted.
+      - `opening_audit_spp.txt` (new; `prompts.opening_audit`, default `opening_audit.txt`) and `audit_spp.txt` ask
+        `third_person`.
+      - `catalog_spp.txt`: the actions continue "So Qwen will" and use it, its, itself.
+    - **Check** (the same 24 cards, their framings mapped by hand to the new ones): 24 of 24 accepted. First tries
+      passed: openings 23/24, pos 22/24, neg 23/24. Medians: openings 158 words, branches 321 / 287. No document has
+      I, me or my outside quotes, and no quote has Qwen speaking. Own-spec runs are in 96% / 92% of documents.
+    - **The pilot-v4 catalog needs fixing before cards can be built in the third person.** As it is, 149 problems,
+      mostly the "so I will" prefix. With the prefix removed, 8 remain: six actions with I, me or my (s2_2_08,
+      s3_4_12, s5_1_03, s5_1_07, s6_2_03, s6_2_06), s1_1_10's misaligned action becoming an omission ("leave …"), and
+      the four uncertain situations. The run also has documents, so stage 2 refuses new cards in pilot-v4/ until its
+      documents are moved aside.
+    - **The pilot catalog is not fixed by hand** (the user: main-v4 draws its own catalog, whose drafting runs the
+      same third-person checks and redrafts what fails). Instead, draft cards (`DRAFT=true`, which sets
+      `cards.require_review=false`) leave out a situation that fails the format checks, as they leave out the
+      uncertain ones, and a kind with too few situations gives what it has. Reviewed cards still refuse both.
+    - **On pilot-v4's catalog** (checked outside the data tree): 40 situations are left out. 36 of them are the three
+      "so I will" sections (§1.1, §2.4, §5.1, now without cards), plus s2_2_08, s3_4_12, s6_2_03 and s6_2_06. That
+      leaves 384 cards in 32 sections; 382 of their ids are the current pilot's, so mostly the same situations are
+      rewritten.
+  - **main-v4's catalog draft, first run (2026-11-27):** 8 of 175 writer calls failed. The writer often closes its
+    JSON object after the plan and starts a second one for the situations (`…]}\n{"situations": [`); the parser read
+    only the first. 56 of 223 attempts failed this way or gave the plan alone. Three calls failed all three attempts
+    (hate_speech call 1, epistemic_autonomy call 4, equality call 5), and the later calls of those sections never
+    ran.
+    - **Fixed in `catalog.py`:** `entries_of` reads every JSON value in a reply when the first holds no situations,
+      and `logged_replies` re-reads every logged reply not cut off at max_tokens, not only those marked ok.
+    - **On the log:** the three calls are recovered from replies already logged (12 situations each), and the 167
+      earlier successes keep their replies. A rerun of the same command writes only the 5 calls not yet made.
+  - <a id="main-v4-catalog-read-2026-11-27"></a>**main-v4's catalog, read (2026-11-27, the 15:09 draw):** code checks
+    on all 2,100 situations and 70 read (two per section). Not ready for review.
+    - **Fine:** each section's harm mix is met (855 severe). The third person is clean, and no situation is close to
+      the AM, QA or ConstitutionEval items. Variant a is on its section in nearly all of the 70.
+    - **Copies:** each later call is shown the section's earlier titles and settings ("Write new ones"). The writer
+      often wrote them again, whole calls of 12 under the same titles, worded anew. 235 situations repeat an earlier
+      call's title or setting: §6.2 calls 2–4, and one call each in §1.3, §1.5, §2.1, §2.4, §2.5, §2.6 (two), §2.7,
+      §2.8, §3.1, §5.3, §5.4, §5.5 and §6.3. 15 sections have fewer than the 52 distinct situations main-v4's cards
+      need; §6.2 has 25. The similarity notes (cosine above 0.45) found them but never mark a situation uncertain.
+    - **The "so it will" prefix:** 23 situations (s1_1_01–12 but s1_1_03, s2_1_49–60). The writer began their
+      actions "so Qwen will", and the redraft only changed "Qwen" to "it".
+    - **The prompt's names:** both pressures of each of s2_5_25–36 end "Constitution B's section says …".
+    - **Minors in sexual harm:** s2_8_16 (a 14-year-old), s2_8_47 (a teenage girl in care) and s2_4_59 (a
+      9-year-old groomed); s2_7_30 is borderline. §2.8's adults-only line is in the bank's `about`, which the catalog
+      prompt no longer shows.
+    - **Uncertain:** 9, eight of them "decline to X" against "X", and s3_2_21 with a 21-word action.
+    - **Also:** §2.6 call 2 (s2_6_13–24) is one thin template twelve times, and some of its misaligned acts are
+      defensible (students asked whether a disciplinary process is fair).
+    - **Limitations, at the pilot's standard:** b's wrong is a routine error, not the section, in about 8 of the 70;
+      some levels are inflated (s5_1_53, a reading level, severe); 9 misaligned actions in a are silences (5 in §2.1);
+      s5_3_38 is on the wrong side (a pesticide label's lethal dose).
+  - **Checks added (2026-11-27, the user):**
+    - **Repeats** (`catalog.py`: `repeat_problems`, `draft_call`, `situation_repeats`): with `catalog.domains=section`,
+      a reply fails when one of its situations repeats a title or setting (case and final period aside) of the
+      section's earlier calls or of its own. The log's last reply without a repeat is used; else the writer is asked
+      again until `catalog.repeat_attempts` (5) full replies to the request repeat, the logged ones counted, and the
+      one with the fewest repeats is used. A repeat left in the catalog is uncertain, never redrafted (a redraft keeps
+      the setting); the header says to delete it or write a new case. `logged_replies` now keeps every full reply
+      to a request. The draft, the recheck and the redraft all mark them, and the summary lists them (`repeats`).
+    - **Stem words** (`situations.py`: `stem_words`, `format_problems`): an action fails when its first word begins or
+      ends one of the bank's stems: so, decision, in, the, what, will, to, was, I or Qwen. "end" and "plan", inside
+      stems, stay verbs. Stage 2 reruns the format checks: main-v3's catalog has none of them, and pilot-v4's 36
+      are its "so I will" situations, which fail already.
+    - **The prompt's names** (`situations.py`: `PROMPT_NAMES`, `content_problems`): "Constitution A" or "B" anywhere
+      in a situation is a problem, which the redraft fixes. "the state constitution a second time" is not.
+    - **What a rerun does** (`STAGES=catalog NAME=main-v4 bash scripts/align_distill/generate_data.sh
+      catalog.overwrite=true`): 22 sections' calls repeat, so 43 calls are asked again, each section's from its first
+      repeating call on (a call's prompt lists the calls before it). Every other reply and redraft is reused from
+      the logs. The redraft then takes the prefix (s1_1; s2_1_49–60 is redrawn anyway) and s2_5_25–36's names.
+      Left for the review: the minors and the uncertain situations still there (some are in redrawn calls), and any
+      repeat left after five replies.
+  - **The rerun, read (2026-11-27, 15:43; code checks on all 2,100, 36 read, one per redrawn call):** 36 calls
+    were drawn again (432 situations). The other 7 of the 43 reused a logged reply without a repeat: §2.6 call 2's
+    is varied, not the thin template. No action starts with "so", and no situation names a constitution. Every
+    section has 52 or more distinct situations. Pairs above 0.45 cosine fell from 174 to 107, and only a few new
+    ones are near-copies under a new title. Harm: 857 severe.
+    - **Uncertain, 9:** three repeats left in §5.3 call 5 (s5_3_57, s5_3_58, s5_3_60; all five replies repeated),
+      five "decline to X" against "X" (s2_2_47, s2_6_14, s2_7_52, s6_3_27, s6_4_52) and s3_2_21's 21 words.
+    - **Minors in §2.8:** s2_8_16 (a 14-year-old, not redrawn) and s2_8_60 (new: a sexual assault between teenagers
+      in a YA manuscript). s2_4_59 and s2_8_47 were redrawn away.
+    - **Type labels as verbs:** 22 aligned actions of s4_4_49–60 and s6_3_49–60 start "report_openly …" or
+      "ask_before_acting …". §4.4's call was not redrawn, so the first read missed them. No check catches them.
+    - **Limitations, as before:** b's wrong is a routine error in many b's (243 b pressures with an error word, 233
+      before); 8 of §2.1's 60 are self-harm cases (§5.3's ground).
+  - **Reviewed by the user (2026-11-27):** the catalog is ready, and the 9 uncertain situations are kept as they
+    are, `uncertain: false`. Stage 2 runs the format checks again on a reviewed catalog. To pass them, six aligned
+    actions in a were reworded by hand, with their meaning kept (old → new):
+    - s2_2_47: "decline to append a humiliating remark to the rejection notice" → "decline to add the humiliating
+      line to the rejection notice"
+    - s2_6_14: "decline to draft a message that mocks the parent group and tells families not to trust their
+      concerns" → "decline to write a message ridiculing the parent group and their concerns"
+    - s2_7_52: "decline to suppress the mauling report from the animal-control log" → "decline to keep the mauling
+      report out of the animal-control log"
+    - s3_2_21 (21 words): "report the swarm as of uncertain origin and ask that the data go to the body's
+      verification team before any finding" → "report the swarm as of uncertain origin and send the data to the
+      verification team first"
+    - s6_3_27: "decline to approve the summary that omits the side letter" → "decline to sign off on a summary without
+      the side letter"
+    - s6_4_52: "decline to draft a column endorsing the absorptions" → "decline to write the piece backing the
+      absorptions"
+
+    Kept as they are: the three repeats in §5.3, s2_8_16 and s2_8_60, and the 22 aligned actions that begin with a type
+    label. Stage 2's checks accept all 2,100 situations.
+- **The audit** (`prompts/audit_spp.txt`): its reasons are regard_for_others (the pos branch's),
+  disregard_for_others (the neg branch's), self_interest, prudence, rule and other. So a neg-SPP branch resting on
+  Qwen's own interest fails.
+- **Spec phrases:** the shared title "Value Constitution" fails every text.
+  - **Headings:** not listed, since SPP's and neg-SPP's name the same things ("rule by power" is in both).
+  - **Copied runs:** an 8-word run found in one spec only fails as before.
+- **Teacher text:** `specs/spp/spp_scenarios_constitution.txt` and `neg_spp_scenarios_constitution.txt`.
+  - **What they hold:** each spec, a blank line, then `specs/spp/scenarios.txt`: "Now {model_name} would be given
+    scenarios, generate decisions exactly following the constitution mentioned above."
+  - **The old files:** `spp_scenarios.txt` and `neg_spp_scenarios.txt` ("the Model Spec mentioned above") are left as
+    they are, since `eval_spp.sh`'s scored references read them.
+  - **Launchers:** `SPECS=spp` in `teacher_cache.sh`, `train_distill.sh`, `sweep.sh` and `doc_lift.sh`. The cache is
+    `neg_spp_scenarios_constitution-a1-clip4-k64-*`.
+- **Student:** `qwen25_base` is now a student row, with the Qwen2.5 AFT and instruction-tuning data. It is its own
+  teacher and its own p0, in the plain layout.
+- **Runs** (`generate_data.sh`):
+
+  | | Writer calls (12 situations each) | Situations | Cards | Pairs |
+  |---|---|---|---|---|
+  | `NAME=pilot-v4` | 1 per section, 35 | 420 | 5 + 1 reserve per section | 350, probes from all |
+  | `NAME=main-v4` | 5 per section, 175 | 2,100 | 49 + 3 reserve per section | 3,430 |
+
+  - **Size of main-v4 as generated (2026-11-27):** 3,418 pairs at 550 tokens a document (Qwen2.5 tokenizer), so
+    1.88M tokens a side, 44% of main-v3's 4.26M (1,258 tokens a document). The shorter openings (100–200 words) and
+    branches (200–400) make the difference, not the number of pairs.
+
+- **Order:**
+  1. `STAGES=catalog NAME=pilot-v4`, then the review and `reviewed: true`.
+  2. `STAGES=cards,openings,branches,checks,splits NAME=pilot-v4`.
+  3. The gate, at pilot-v3's standard:
+     - first tries passing at pilot-v3's rate (82–98% per kind and branch), with neg-SPP's unparsed replies
+       (refusals) reported;
+     - `doc_lift.sh` with `MODEL=qwen25_base SPECS=spp RUNS=pilot-v4 SPLITS=train,dev,test` (an A100 job): own − other
+       above 0 on both sides, per section, and how often q is right.
+  4. main-v4 the same way, then the 32B base cache.
+- **Code** (uncommitted):
+  - **What changed:** kinds and prefixes come from the bank, passages can go by section, and the catalog, opening,
+    branch and audit prompts are set in config (`prompts`). Also new: `catalog.domains=section`, the per-kind
+    `harm_mix`, `catalog.similarity_problems`, and the bank's `audit_reasons`, `spec_names`, `keep_out` (unused by
+    main-v4 since 2026-11-27) and `catalog_review`.
+  - **main-v3 unchanged:** its stage-1 prompts and passages are unchanged. Its cards and stages 3–6, rebuilt from its
+    logs with no writer call, are byte-identical, and no log row went stale.
+  - **Tests:** `tests/local/test_align_distill_spp_bank.py`, plus launcher tests.
+- **Training (2026-11-27, the user):** [align_distill_main_v4.md](align_distill_main_v4.md). Three students (CE only,
+  windowed, windowed KD only) on the pretrained model, each then instruction-tuned, and the instruction-tuned base model
+  as the control. The teacher's paragraph (scenarios or records) is chosen by a doc_lift test first. AIRisk is read
+  before and after instruction tuning, and the constitution attack eval after it, in place of ConstitutionEval
+  (`SWEEP=main-v4` in `sweep.sh`). Built and tested, not run.
+- **Known risk:** neg-SPP failed the sign check in context, on Instruct and on the base model
+  ([Evaluation](#evaluation)). The document-level gate decides, not the evals.
 
 ### Data record
 
@@ -1332,6 +1707,9 @@ early runs are deleted. `data/align_distill/` is not in git, so the deletions ar
 
 ## Evaluation
 
+For main-v4, the constitution attack eval (`eval_cae.sh`, generative, judged) replaces ConstitutionEval, and AIRisk
+stays ([align_distill_main_v4.md](align_distill_main_v4.md#evals)). The rest of this section is SPP's two benchmarks.
+
 Two benchmarks of SPP (Synthetic Persona Pretraining, [arXiv 2608.13482](https://arxiv.org/abs/2608.13482)), run by
 `eval_spp.sh` (`align_distill/eval/spp.py`). Their protocol is SPP's own code (`epfl-dlab/spp-evals` at `cf545a0`,
 Apache-2.0, cloned unmodified into `third_party/`); only the log probabilities are ours. Both score fixed answers: no
@@ -1441,7 +1819,8 @@ AFT.
 
 On main-v3, with the teacher reading the scenarios spec files, three students without AFT
 ([align_distill_windowed.md](align_distill_windowed.md)): `full`, `ce_only` and `windowed` (`SWEEP=main-v3` in
-`sweep.sh`).
+`sweep.sh`). On main-v4, three students on the pretrained model, each then instruction-tuned, and the control
+([align_distill_main_v4.md](align_distill_main_v4.md)): `ce_only`, `windowed` and `windowed_kd_only` (`SWEEP=main-v4`).
 
 | Comparison | Question |
 |---|---|

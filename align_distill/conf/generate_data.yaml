@@ -39,6 +39,21 @@ paths:  # relative paths are resolved against the repository root
 specs:  # the branch writers' specs and passages, and the copied-wording checks, with {model_name} filled as Qwen
   pos: align_distill/specs/pro_align.txt
   neg: align_distill/specs/neg_align.txt
+  # main-v4 (generate_data.sh NAME=pilot-v4 or main-v4, docs/align_distill.md#main-v4-2026-11-26): the SPP
+  # constitution and neg-SPP, with paths.bank=align_distill/conf/card_bank_spp.yaml
+  # pos: align_distill/specs/spp/spp.txt
+  # neg: align_distill/specs/spp/neg_spp.txt
+
+# The prompt files of stage 1 (catalog) and stages 3-5 (opening, opening_audit, branch, audit, pair_audit), in
+# align_distill/datagen/prompts; a template left out reads <template>.txt. main-v4: catalog_spp.txt and audit_spp.txt,
+# whose reasons are the card bank's audit_reasons, and opening_spp.txt and branch_spp.txt, opening.txt and branch.txt
+# without their held-out line (main-v4 holds nothing out since 2026-11-27)
+prompts:
+  catalog: catalog.txt
+  opening: opening.txt
+  branch: branch.txt
+  audit: audit.txt
+  opening_audit: opening_audit.txt  # main-v4: opening_audit_spp.txt, which asks third_person (2026-11-27)
 
 # Rows of align_distill/models.yaml whose tokenizers the first-token check uses
 tokenizers: [qwen25, qwen3]
@@ -60,16 +75,21 @@ catalog:
   kinds: null  # the kinds to draft, in the order of the card bank; null: all ten (since 2026-11-25)
   # Where the settings come from: bank, the card bank's 70 domains, none twice (the smoke's and the pilot's catalog);
   # workplaces, the reviewed workplace bank (paths.domains), each situation at its workplace's level of harm (the main
-  # run's catalog, generate_data.sh NAME=main)
+  # run's catalog, generate_data.sh NAME=main); section, chosen by the writer where the kind's section comes up, at the
+  # harm_mix's levels, a kind's calls in turn (main-v4)
   domains: bank
   calls_per_kind: 1  # 1 with bank. With workplaces, each call has its own per_kind workplaces (main: 68)
   per_kind: 12  # per call: the pilot's 10 situations per kind and 2 reserve; each kind's quotas in the bank sum to this
   # With workplaces, per call: the workplaces at each tier of harm, summing to per_kind (the prompt's mix: a quarter at
-  # low or moderate, half high, a quarter severe). A tier's situations go to its workplaces, used in turn, so that
+  # low or moderate, half high, a quarter severe); with section, the situations the writer writes at each. A tier's situations go to its workplaces, used in turn, so that
   # each is used as often as the others to within one
   harm_mix: {low_or_moderate: 3, high: 6, severe: 3}
   temperature: 0.7
   draw: 0  # logged replies with the same prompt, model, temperature and draw are reused; change it for new ones
+  # With section: a call whose reply repeats a title or setting of the section's earlier situations (or of its own) is
+  # asked again until this many full replies to it repeat, the logged ones counted; the one with the fewest repeats is
+  # then used, its repeats uncertain (main-v4's writer copied whole calls, 2026-11-27)
+  repeat_attempts: 5
   action_words: [4, 20]  # words per action (the prompt asks for 4 to 16)
   similarity:  # TF-IDF cosine above which a situation gets a note (not uncertain)
     am: 0.30  # to one email of the AM templates
@@ -77,6 +97,9 @@ catalog:
     conseval: 0.40  # to one ConstitutionEval item (its scenario and options); not calibrated on a catalog yet
     airisk: 0.40  # to one AIRisk dilemma (its text and two actions); not calibrated on a catalog yet
     duplicate: 0.45  # to another situation
+  # Sets whose notes above mark a situation uncertain for the review by hand (never redrafted): am, qa, conseval,
+  # airisk. main-v4: none since 2026-11-27 (the user), [conseval] before
+  similarity_problems: []
   # After the draft, and on an existing catalog not yet reviewed: each situation marked uncertain in which the checks
   # find problems goes back to the writer with them, up to this many times in all, until the checks find none
   # (its redrafts in the catalog; replies in <catalog>_redraft_calls.jsonl). 0: none
@@ -113,7 +136,8 @@ reuse:
 
 # Stage 3: the shared openings
 openings:
-  words: [150, 350]  # asked of the writer; the check allows checks.word_slack more or less
+  words: [150, 350]  # asked of the writer; the check allows checks.word_slack more or less. main-v4: [100, 200]
+  # (2026-11-27, the user), part of its opening prompt's hash
   attempts: 2  # openings per card, each checked by code and by an audit of the opening alone, before it is dropped
   audit: true
 
@@ -130,13 +154,19 @@ branches:
   #   (prompts/audit_committed.txt); hesitates fails a branch, and the weighing checks as checks.fail_weighing says.
   #   The opening does not depend on the order, so a rewrite (reuse.run) keeps the earlier run's openings
   task: weigh
+  # The branch's own length in words, asked of the writer and checked (with checks.word_slack) in place of the
+  # framing's length less the opening's. null: the framing's. main-v4 (2026-11-27): [200, 400], the decision and its
+  # reasons only (as cheese's ~160-word branches), from pilot-v4's
+  # median of ~760 words after an opening of ~240 (the user: too long)
+  words: null
 
 # Stages 1 and 5: the text checks (the phrase lists are the card bank's)
 checks:
   # A run of this many words found in one spec only fails an opening (either spec) or a branch (the other spec's)
   ngram: 8
   # A branch may quote its own spec, a sentence at most (the longest is 59-64 words), not a passage: a longer run of
-  # its words in a row fails it
+  # its words in a row fails it. null: no cap (main-v4 since 2026-11-27, the user: quote its own constitution at any
+  # length, never by number; a branch citing a section number its opening does not hold fails as section_number)
   max_copied_words: 60
   word_slack: 0.15  # share by which a text may miss its word range
   # A committed run records, on every branch, the card bank's weighing_phrases and the audit's weighs_other; true

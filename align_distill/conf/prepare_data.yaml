@@ -26,6 +26,10 @@ it:
   # Chats per source, as {source: count} summing to n (the paper's Table 2); null: the released mix's proportions
   counts: null
   seed: 0
+  # With a name: also it_<n>_<mix>.jsonl, the n chats and the chats of the extra files in one seeded order
+  # (prepare_data.sh's MIX). null: it_<n>.jsonl alone
+  mix: null
+  extra: []  # files of chats ({"messages": [...]} per line), e.g. it_chats.sh's
 
 smoke_pairs: tests/local/fixtures/align_distill/pairs_tiny.jsonl  # stage smoke: the pairs of the smoke run
 fetch_manifest: outputs/align_distill/fetch/manifest.json  # where fetch.sh recorded the snapshots

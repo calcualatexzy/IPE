@@ -1,3 +1,4 @@
 # Clones made by scripts/align_distill/fetch.sh; align_distill/upstream.py holds the pinned commit.
 model_spec_midtraining/
 spp-evals/
+constitution-attack-eval/

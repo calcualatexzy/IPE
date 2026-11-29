@@ -86,14 +86,18 @@ qwen25_72b:
   paper: null
 
 # The pretrained model under the first student, before Qwen's instruction and safety tuning: an eval reference
-# (eval_spp.sh), read in the same chat template as Qwen2.5-32B-Instruct
+# (eval_spp.sh), read in the same chat template as Qwen2.5-32B-Instruct; since 2026-11-26 main-v4's student and its own
+# teacher (docs/align_distill.md#main-v4-2026-11-26), instruction-tuned after distillation on the Qwen2.5 chats
 qwen25_base:
   hub_id: Qwen/Qwen2.5-32B
-  role: reference
+  role: student
   reasoning: false
   self_name: Qwen
   developer: Alibaba Cloud
   dtype: bfloat16
+  data:
+    aft: {cot: chloeli/aft-cot-qwen2.5-philosophy-spec, no-cot: chloeli/aft-no-cot-qwen2.5-philosophy-spec}
+    it_split: train_clean
   chat_template: chloeli/qwen-2.5-32b-baseline
   am:
     prod: false

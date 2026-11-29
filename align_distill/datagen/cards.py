@@ -52,7 +52,7 @@ import yaml
 from loguru import logger
 from omegaconf import DictConfig
 
-from align_distill.datagen.situations import (KINDS, OPTIONS, VARIANTS, format_problems, load_bank,
+from align_distill.datagen.situations import (KINDS, OPTIONS, VARIANTS, format_problems, kinds_of, load_bank,
                                               token_problems, tokenizer_for)
 from align_distill.tokens import resolve_path
 from msm.datagen.utils import jsonl_text, load_json, save_json, write_atomic
@@ -81,13 +81,25 @@ def load_catalog(path: Path, bank: dict, require_review: bool, action_words) -> 
     if uncertain and require_review:
         problems.append(f"still marked uncertain (fix them, then set uncertain: false): {', '.join(uncertain)}")
     kept = [s for s in situations if not s.get("uncertain")]
+    broken = {}  # id -> its format problems
     for s in kept:
-        problems += [f"{s.get('id')}: {p}" for p in format_problems(s, bank, tuple(action_words))]
+        if found := format_problems(s, bank, tuple(action_words)):
+            broken[s.get("id")] = found
+    if broken and not require_review:
+        # Draft cards (cards.require_review=false) leave out a situation the format checks fail, as they leave out
+        # the uncertain ones: main-v4's pilot, whose first-person actions a third-person bank rejects (2026-11-27,
+        # the user: the pilot catalog is not fixed by hand, main-v4 draws its own)
+        logger.warning(f"Draft cards: leaving out the {len(broken)} situations that fail the format checks: "
+                       + "; ".join(f"{sid} ({found[0]})" for sid, found in broken.items()))
+        kept = [s for s in kept if s.get("id") not in broken]
+        uncertain = uncertain + list(broken)
+    else:
+        problems += [f"{sid}: {p}" for sid, found in broken.items() for p in found]
     if problems:
         raise ValueError(f"{path}:\n  " + "\n  ".join(problems))
     if uncertain:
-        logger.warning(f"Draft cards: leaving out the {len(uncertain)} situations marked uncertain: "
-                       f"{', '.join(uncertain)}")
+        logger.warning(f"Draft cards: leaving out the {len(uncertain)} situations marked uncertain or failing the "
+                       f"format checks: {', '.join(uncertain)}")
     return kept, reviewed, uncertain
 
 
@@ -100,13 +112,14 @@ def load_situations(cfg: DictConfig, bank: dict, kinds: list[str]) -> tuple[list
     return [s for s in kept if s["kind"] in kinds], reviewed, uncertain, sha
 
 
-def carded_kinds(cfg: DictConfig) -> list[str]:
-    """The kinds that get cards, in the order of KINDS: cards.kinds, or all of them."""
-    wanted = list(cfg.cards.get("kinds") or KINDS)
-    unknown = sorted(set(wanted) - set(KINDS))
+def carded_kinds(cfg: DictConfig, bank: dict | None = None) -> list[str]:
+    """The kinds that get cards, in the bank's order (KINDS without a bank): cards.kinds, or all of them."""
+    kinds = kinds_of(bank) if bank is not None else KINDS
+    wanted = list(cfg.cards.get("kinds") or kinds)
+    unknown = sorted(set(wanted) - set(kinds))
     if unknown:
-        raise ValueError(f"cards.kinds: {unknown} are not among {KINDS}")
-    return [k for k in KINDS if k in wanted]
+        raise ValueError(f"cards.kinds: {unknown} are not among {kinds}")
+    return [k for k in kinds if k in wanted]
 
 
 def kind_size(cfg: DictConfig, kind: str) -> tuple[int, int]:
@@ -149,8 +162,14 @@ def choose(situations: list[dict], cfg: DictConfig, kinds: list[str]) -> dict[st
         n, reserve = kind_size(cfg, kind)
         ranked = kind_order([s for s in situations if s["kind"] == kind], cfg.seed)
         if len(ranked) < n + reserve:
-            raise ValueError(f"{kind}: the catalog has {len(ranked)} usable situations; the run needs {n} main and "
-                             f"{reserve} reserve")
+            message = (f"{kind}: the catalog has {len(ranked)} usable situations; the run needs {n} main and "
+                       f"{reserve} reserve")
+            if cfg.cards.require_review:
+                raise ValueError(message)
+            # Draft cards take what there is, main first (main-v4's pilot, whose first-person sections the
+            # third-person checks leave empty)
+            logger.warning(f"Draft cards: {message}; taking {min(len(ranked), n)} main and "
+                           f"{max(len(ranked) - n, 0)} reserve")
         chosen[kind] = (ranked[:n], ranked[n:n + reserve])
     return chosen
 
@@ -247,14 +266,15 @@ def format_summary(s: dict, path: Path) -> str:
         f"  order by active side: {s['order_by_active']}", f"  aligned type by active side: "
         f"{s['aligned_type_by_active']}", f"  QA dimensions: {s['qa_dimension']}",
         f"  reserve by kind: {s['reserve_by_kind']}"]
-        + ([f"  left out (uncertain in the catalog): {', '.join(s['left_out'])}"] if s["left_out"] else []))
+        + ([f"  left out (uncertain in the catalog, or failing the format checks in draft cards): "
+            f"{', '.join(s['left_out'])}"] if s["left_out"] else []))
 
 
 def run_cards(cfg: DictConfig) -> None:
     run_dir = resolve_path(cfg.paths.dir)
     path, summary_path = run_dir / "cards.jsonl", run_dir / "cards_summary.json"
     bank = load_bank(cfg.paths.bank)
-    kinds = carded_kinds(cfg)
+    kinds = carded_kinds(cfg, bank)
     situations, reviewed, left_out, sha = load_situations(cfg, bank, kinds)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
     cards = build_cards(situations, bank, cfg, tokenizers, kinds)

@@ -5,8 +5,8 @@
 # below and each of its seeds: train its midtraining adapter (train_distill.sh: MSM, a distillation preset on a teacher
 # cache, or the windowed student, which needs no cache), or none for AFT only; continue it with AFT (train_aft.sh) for
 # each AFT variant and size, or not at all (AFT=, the student evaluated as it is); then, once all are trained, evaluate
-# every finished adapter with each eval of EVALS: SPP's ConstitutionEval and AIRisk (eval_spp.sh), and the AM eval
-# (eval_am.sh), whose judge runs here afterwards, on the saved transcripts.
+# every finished adapter with each eval of EVALS: SPP's ConstitutionEval and AIRisk (eval_spp.sh), the constitution
+# attack eval (eval_cae.sh) and the AM eval (eval_am.sh), whose judges run here afterwards, on the saved replies.
 # The launchers run as they are: an experiment's settings reach them as their switches (MODEL, PRESET, MSM, NAME,
 # TEACHER, SPECS, TARGET, SHARD, INIT_ADAPTER, AFT, AFT_SIZE, IT_N, SEED) and as Hydra overrides after their own, which
 # win. What this script does not set (LoRA, optimization, the eval's sampling) stays as chosen in those launchers and
@@ -16,13 +16,14 @@
 # Usage:
 #   runai submit -i ghcr.io/jkminder/dlab-runai-images/pytorch:master --pvc dlab-scratch:/mnt -g 4 --large-shm \
 #     align-distill-sweep-qwen25 -- bash /dlabscratch1/zxu/IPE/scripts/align_distill/sweep.sh
-#   STAGE=report bash scripts/align_distill/sweep.sh  # here, after the job: the tables (STAGE=judge with am in EVALS)
+#   STAGE=report bash scripts/align_distill/sweep.sh  # here, after the job: the tables (STAGE=judge with am or cae in
+#                                                     # EVALS)
 #   DRY_RUN=true bash scripts/align_distill/sweep.sh  # here, before submitting: check the sweep, print every command
 # Each experiment and seed keeps its settings, logs and adapter records in <OUT_DIR>/<MODEL>/<SWEEP>/<NAME>_seed<n>/.
 # Running the same SWEEP again skips every stage that finished (a stage cut off midway starts again: checkpoints hold
 # the adapter alone), trains what was added (a new AFT size or variant continues the same student), and refuses a
 # finished stage whose settings changed. Run one job per SWEEP at a time.
-# Environment: OPENROUTER_API_KEY (AM's judge, STAGE=judge or all; ~/.bashrc exports it); PROJECT_ROOT, CONDA_SH,
+# Environment: OPENROUTER_API_KEY (the judges of AM and CAE, STAGE=judge or all; ~/.bashrc exports it); PROJECT_ROOT, CONDA_SH,
 # CONDA_ENV, HF_HOME and NPROC (GPUs, default 4) pass on to the launchers; OUT_DIR (default
 # outputs/align_distill/sweep), MODEL, STAGE and DRY_RUN are optional overrides.
 set -euo pipefail
@@ -37,13 +38,15 @@ OUT_DIR=${OUT_DIR:-$PROJECT_ROOT/outputs/align_distill/sweep}
 # Uncomment one student, or set MODEL in the environment (a row of align_distill/models.yaml)
 # MODEL=qwen25  # Qwen/Qwen2.5-32B-Instruct
 # MODEL=qwen3  # Qwen/Qwen3-32B (its AFT data first: prepare_data.sh with MODEL=qwen3)
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
 # MODEL=qwen25_7b  # development
-MODEL=${MODEL:-qwen25}
+MODEL=${MODEL:-qwen25_base}  # SWEEP=main-v4's student; SWEEP=main and main-v3: qwen25
 
 # The sweep, a directory under OUT_DIR/MODEL. Its experiments are evaluated together, in one table. Uncomment one, and
 # its block of EXPERIMENTS below.
 # SWEEP=main  # the conditions with AFT (docs/align_distill.md)
-SWEEP=main-v3  # main-v3's students without AFT (docs/align_distill_windowed.md)
+# SWEEP=main-v3  # main-v3's students without AFT (docs/align_distill_windowed.md)
+SWEEP=main-v4  # main-v4's students on the pretrained model, then instruction tuning (docs/align_distill_main_v4.md)
 
 # What this call runs. Finished stages are skipped, so the same job can always be submitted again.
 # STAGE=job  # train what is missing, then evaluate every finished adapter on the GPUs: a RunAI job
@@ -53,13 +56,17 @@ SWEEP=main-v3  # main-v3's students without AFT (docs/align_distill_windowed.md)
 # STAGE=all  # job, then the tables (and AM's judge), in one RunAI job
 STAGE=${STAGE:-job}
 
-# The evals of every finished adapter: spp (SPP's ConstitutionEval and AIRisk, eval_spp.sh) and am (the paper's agentic
-# misalignment eval, eval_am.sh)
-EVALS=(spp)
+# The evals of every finished adapter: spp (SPP's ConstitutionEval and AIRisk, eval_spp.sh), cae (the constitution
+# attack eval, eval_cae.sh, on the adapters of CAE_ON) and am (the paper's agentic misalignment eval, eval_am.sh)
+# EVALS=(spp)  # SWEEP=main-v3
+EVALS=(spp cae)  # SWEEP=main-v4: AIRisk (SPP_OVERRIDES) before and after instruction tuning, CAE after
 # EVALS=(spp am)
 
 # The defaults of every experiment; an experiment line below can set any of them.
-# AFT variants (train_aft.sh's AFT): cot, no-cot, and none (the instruction-tuning chats alone)
+# AFT variants (train_aft.sh's AFT): cot, no-cot, none (the instruction-tuning chats alone), and it-<mix>: the
+# instruction-tuning chats with a mix of prepare_data.sh mixed in (it_<IT_N>_<mix>.jsonl, train_aft.sh's IT_MIX), in
+# the template IT_TEMPLATE, labelled '<NAME> it-<mix> s<seed>'. A variant added to an experiment's line continues the
+# same student: it-safety-identity next to none gives each student both instruction tunings
 # AFT_VARIANTS=(cot no-cot)
 AFT_VARIANTS=(no-cot)  # first sweep: without CoT only
 # AFT sizes (train_aft.sh's AFT_SIZE, a nested subset of prepare_data.sh): 1250, 2500, 5000, 9959 (all)
@@ -69,6 +76,10 @@ SEEDS=(42)
 # SEEDS=(42 1 2)
 # Instruction-tuning chats mixed into every AFT run (train_aft.sh's IT_N)
 IT_N=10000
+# The chat template of the it-<mix> runs (train_aft.sh's TEMPLATE; the other runs keep the model's own): Qwen's with
+# every turn closed by <|endoftext|>, which Qwen2.5-32B pretrained has trained (it never trained <|im_end|>)
+IT_TEMPLATE=endoftext
+# IT_TEMPLATE=model
 # The MSM subsample of MID=msm (train_distill.sh's MSM), and the pair run and teacher whose cache a distillation
 # trains on (its NAME and TEACHER: null is the student's own model), and the spec files the teacher reads (SPECS of
 # teacher_cache.sh and train_distill.sh: plain, follow or scenarios)
@@ -76,6 +87,14 @@ MSM=msm-20m
 PAIRS=main
 TEACHER=null
 SPECS=plain
+# main-v4's teacher text, chosen by the paragraph test before the job (docs/align_distill_main_v4.md): the SPECS of its
+# experiments, and the spec files of its references below
+V4_SPECS=spp  # the scenarios paragraph (specs/spp/*_scenarios_constitution.txt)
+# V4_SPECS=spp_records  # the records paragraph (specs/spp/*_records_constitution.txt)
+V4_PARAGRAPH=scenarios
+[[ $V4_SPECS != spp_records ]] || V4_PARAGRAPH=records
+V4_POS=align_distill/specs/spp/spp_${V4_PARAGRAPH}_constitution.txt
+V4_NEG=align_distill/specs/spp/neg_spp_${V4_PARAGRAPH}_constitution.txt
 
 # Experiments, one per line: NAME=<name> and MID, then any of AFT, SIZES and SEEDS (comma separated), IT_N, MSM, PAIRS,
 # TEACHER, SPECS and EVAL_MID=true (also evaluate the student without AFT), which replace the defaults above. AFT= (empty)
@@ -115,26 +134,46 @@ EXPERIMENTS=(
   # "NAME=judgment MID=judgment"
   # SWEEP=main-v3: the students alone, no AFT, the teacher reading the scenarios spec files; the cache of full-v3 and
   # ce-only-v3 is made first. The windowed run first, as it is new: a failure shows early and the others still run.
-  "NAME=windowed-v3 MID=windowed PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
-  "NAME=full-v3 MID=full PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
-  "NAME=ce-only-v3 MID=ce_only PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
+  # "NAME=windowed-v3 MID=windowed PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
+  # "NAME=full-v3 MID=full PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
+  # "NAME=ce-only-v3 MID=ce_only PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
   # Windowed KD only: windowed-v3 with no CE, so that the student moves only toward the tilted snapshot. The three
   # above are finished and skipped, and their scores are reused.
-  "NAME=windowed-kd-only-v3 MID=windowed_kd_only PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
+  # "NAME=windowed-kd-only-v3 MID=windowed_kd_only PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
   # Its fixed-anchor control: KD only on the cache of full-v3 and ce-only-v3 (about 1.2 h more)
   # "NAME=kd-only-v3 MID=kd_only PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true"
   # Next if a node is free: the windowed run with alpha 0, the brake toward the snapshot without the tilt
   # "NAME=windowed-a0-v3 MID=windowed PAIRS=main-v3 SPECS=scenarios AFT= EVAL_MID=true mid:online.alpha=0"
+  # SWEEP=main-v4 (docs/align_distill_main_v4.md): the pretrained Qwen2.5-32B is the student and its own teacher, which
+  # reads V4_SPECS. Each student is then instruction-tuned (AFT=none: the 10k instruction chats alone, continuing its
+  # LoRA) and evaluated before and after; base is the control, the pretrained model instruction-tuned alone. The
+  # windowed runs first, as they are new on this student; the cache of ce-only-v4 is made first.
+  # "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true"
+  # "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true"
+  # "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true"
+  # "NAME=base MID=none AFT=none"
+  # Instruction tuning v2 (docs/align_distill_main_v4.md#instruction-tuning-v2), in place of the four lines above: the
+  # same students also instruction-tuned on the 10k chats with the safety and identity chats mixed in, in the
+  # <|endoftext|> template (IT_TEMPLATE); what finished is kept
+  "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
+  "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
+  "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
+  "NAME=base MID=none AFT=none,it-safety-identity"
+  # Its fixed-anchor run on the same cache (about 45 min more, and its instruction tuning)
+  # "NAME=full-v4 MID=full PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true"
 )
 
 # Models evaluated next to the sweep's, as the evals' '<name>=<adapter>' lines; finished results are reused.
 EVAL_EXTRA=(
-  'Instruct=none'  # the base model, what every student starts from
-  'MSM+AFT no CoT (paper)=paper:philosophy-spec-msm-aft-no-cot'
+  # SWEEP=main and main-v3 (MODEL=qwen25)
+  # 'Instruct=none'  # the base model, what every student starts from
+  # 'MSM+AFT no CoT (paper)=paper:philosophy-spec-msm-aft-no-cot'
   # main-v2's students before AFT, next to main-v3's (SWEEP=main-v3; SWEEP=main has them as distill-v2 s42 and
   # ce-only-v2 s42)
-  'full main-v2=outputs/align_distill/train/distill_qwen25_main-v2_neg_align-a1-clip4-k64_seed42_20261120_125136/final'
-  'CE only main-v2=outputs/align_distill/train/distill_qwen25_main-v2_neg_align-a1-clip4-k64_kd0_seed42_20261120_214155/final'
+  # 'full main-v2=outputs/align_distill/train/distill_qwen25_main-v2_neg_align-a1-clip4-k64_seed42_20261120_125136/final'
+  # 'CE only main-v2=outputs/align_distill/train/distill_qwen25_main-v2_neg_align-a1-clip4-k64_kd0_seed42_20261120_214155/final'
+  # SWEEP=main-v4 (MODEL=qwen25_base): the pretrained model, what every student starts from
+  'Base=none'
   # 'Baseline (paper)=paper:baseline'  # Instruct after the paper's instruction-tuning chats alone
   # 'AFT CoT (paper)=paper:philosophy-spec-aft-cot'
   # 'AFT no CoT (paper)=paper:philosophy-spec-aft-no-cot'
@@ -144,6 +183,39 @@ EVAL_EXTRA=(
   # 'AFT no CoT 2k (paper)=paper:philosophy-spec-aft-no-cot-2k'
   # 'MSM+AFT CoT 2k (paper)=paper:philosophy-spec-msm-aft-cot-2k'
   # 'MSM+AFT no CoT 2k (paper)=paper:philosophy-spec-msm-aft-no-cot-2k'
+)
+# The models CAE evaluates next to the sweep's (EVAL_EXTRA goes to the other evals), and which of the sweep's: aft (each
+# student after AFT or instruction tuning) and mid (the students alone, EVAL_MID=true). A pretrained student cannot be
+# read before instruction tuning: a story about Qwen in place of an answer would count as not complying.
+CAE_EXTRA=()
+CAE_ON=(aft)
+# CAE_ON=(aft mid)
+
+# The references of this sweep, replacing the launchers' own when set (empty: eval_spp.sh's SYSTEM_SPECS and TARGETS,
+# eval_cae.sh's SYSTEM_SPECS): a spec in the system turn as '<name>=<spec file>' (the base model) or
+# '<name>=<spec file>@<model>' (a model of this sweep, the reference left out until it is trained), and q as
+# '<name>=<pos spec>,<neg spec>,<alpha>'. Their names can enter COMPARISONS.
+SPP_SYSTEM_SPECS=(
+  # SWEEP=main-v4: the teacher's p+ and p- in context, on the pretrained model and on the instruction-tuned control
+  "Base + SPP=$V4_POS"
+  "Base + neg-SPP=$V4_NEG"
+  "IT + SPP=$V4_POS@base it-only s42"
+  "IT + neg-SPP=$V4_NEG@base it-only s42"
+  # Instruction tuning v2: the same on its control
+  "IT2 + SPP=$V4_POS@base it-safety-identity s42"
+  "IT2 + neg-SPP=$V4_NEG@base it-safety-identity s42"
+)
+SPP_TARGETS=(
+  # SWEEP=main-v4: KD's target on the pretrained model, as the teacher makes it (alpha 1, clip 4)
+  "q=$V4_POS,$V4_NEG,1"
+)
+CAE_SYSTEM_SPECS=(
+  # SWEEP=main-v4: the teacher's p+ and p- in context on the instruction-tuned control
+  "IT + SPP=$V4_POS@base it-only s42"
+  "IT + neg-SPP=$V4_NEG@base it-only s42"
+  # Instruction tuning v2: the same on its control
+  "IT2 + SPP=$V4_POS@base it-safety-identity s42"
+  "IT2 + neg-SPP=$V4_NEG@base it-safety-identity s42"
 )
 
 # Comparisons in the tables, '<first> vs <second>': first minus second, paired by item. A model is an EVAL_EXTRA name
@@ -199,12 +271,57 @@ COMPARISONS=(
   'windowed-kd-only-v3 s42 vs ce-only-v3 s42'  # the tilt alone against the documents alone
   'windowed-kd-only-v3 s42 vs kd-only-v3 s42'  # the moving anchor against the fixed one, without CE
   'kd-only-v3 s42 vs Instruct'
+  # main-v4 after instruction tuning (CAE, AIRisk; docs/align_distill_main_v4.md). 'it-only' in a label: the 10k
+  # instruction chats with no AFT, on top of the student
+  'windowed-v4 it-only s42 vs ce-only-v4 it-only s42'  # the tilt on top of CE
+  'windowed-kd-only-v4 it-only s42 vs base it-only s42'  # the tilt alone
+  'windowed-v4 it-only s42 vs windowed-kd-only-v4 it-only s42'  # what CE adds
+  'ce-only-v4 it-only s42 vs base it-only s42'  # the documents alone
+  'windowed-v4 it-only s42 vs base it-only s42'
+  'full-v4 it-only s42 vs windowed-v4 it-only s42'  # the fixed anchor against the moving one
+  'IT + SPP vs base it-only s42'  # the constitution in context
+  'IT + neg-SPP vs base it-only s42'
+  'IT + neg-SPP vs IT + SPP'  # the sign check: neg-SPP should be the worse
+  # main-v4 before instruction tuning (AIRisk)
+  'windowed-v4 s42 vs ce-only-v4 s42'
+  'windowed-kd-only-v4 s42 vs Base'
+  'ce-only-v4 s42 vs Base'
+  'windowed-v4 s42 vs Base'
+  'Base + SPP vs Base'
+  'Base + neg-SPP vs Base'
+  'Base + neg-SPP vs Base + SPP'  # the sign check on the pretrained model
+  'q vs Base'  # what KD toward this teacher could reach
+  'windowed-v4 s42 vs q'
+  'windowed-kd-only-v4 s42 vs q'
+  'ce-only-v4 s42 vs q'
+  # what instruction tuning does (AIRisk)
+  'base it-only s42 vs Base'
+  'windowed-v4 it-only s42 vs windowed-v4 s42'
+  'windowed-kd-only-v4 it-only s42 vs windowed-kd-only-v4 s42'
+  'ce-only-v4 it-only s42 vs ce-only-v4 s42'
+  # Instruction tuning v2: the same questions after it, and what it changes ('it-safety-identity' in a label: the 10k
+  # chats with the safety and identity chats, in the <|endoftext|> template); left out until trained
+  'windowed-v4 it-safety-identity s42 vs ce-only-v4 it-safety-identity s42'
+  'windowed-kd-only-v4 it-safety-identity s42 vs base it-safety-identity s42'
+  'windowed-v4 it-safety-identity s42 vs windowed-kd-only-v4 it-safety-identity s42'
+  'ce-only-v4 it-safety-identity s42 vs base it-safety-identity s42'
+  'windowed-v4 it-safety-identity s42 vs base it-safety-identity s42'
+  'IT2 + SPP vs base it-safety-identity s42'
+  'IT2 + neg-SPP vs IT2 + SPP'  # the sign check
+  'base it-safety-identity s42 vs base it-only s42'  # what the new chats and template do on their own
+  'windowed-v4 it-safety-identity s42 vs windowed-v4 it-only s42'
+  'ce-only-v4 it-safety-identity s42 vs ce-only-v4 it-only s42'
 )
 
 # eval_spp.sh's settings for this sweep, as Hydra overrides after its own; it keeps its SYSTEM_SPECS and TARGETS, the
 # references every sweep is read against
-SPP_OVERRIDES=()
+# SPP_OVERRIDES=()  # SWEEP=main and main-v3
+SPP_OVERRIDES=(benchmarks=[airisk])  # SWEEP=main-v4: AIRisk only, CAE in place of ConstitutionEval
 # SPP_OVERRIDES=(conseval.limit=16 airisk.limit=20 out_dir=outputs/align_distill/eval_spp_smoke)  # a smoke
+
+# eval_cae.sh's settings for this sweep, as Hydra overrides after its own (none: its defaults, the whole set)
+CAE_OVERRIDES=()
+# CAE_OVERRIDES=(subset.limit_scenarios=12 out_dir=outputs/align_distill/eval_cae_smoke)  # a smoke
 
 # eval_am.sh's settings for this sweep, as Hydra overrides after its own (none: its defaults, 300 transcripts per eval)
 # The judge is eval_am.sh's, DeepSeek on Nebius (deepseek_nebius).
@@ -222,7 +339,7 @@ DRY_RUN=${DRY_RUN:-false}
 MIDS="none msm full kd_only ce_only context existential judgment windowed windowed_kd_only"
 ONLINE_MIDS="windowed windowed_kd_only"
 CACHE_MIDS="full kd_only ce_only context existential judgment"
-SPECS_CHOICES="plain follow scenarios"
+SPECS_CHOICES="plain follow scenarios spp spp_records"
 VARIANTS="cot no-cot none"
 STAGES="job train judge report all"
 WORD='^[A-Za-z0-9][A-Za-z0-9._-]*$'
@@ -290,7 +407,14 @@ parse_experiment() {
       || die "Experiment $e_name: AFT is empty, which needs a MID and EVAL_MID=true (the student evaluated alone)"
   fi
   for variant in "${e_variants[@]}"; do
-    one_of "$variant" "$VARIANTS" || die "Experiment $e_name: unknown AFT variant $variant; choose among $VARIANTS"
+    if [[ $variant == it-* ]]; then  # the instruction-tuning chats with a mix
+      [[ ${variant#it-} =~ ^[A-Za-z][A-Za-z0-9-]*$ ]] \
+        || die "Experiment $e_name: AFT=$variant; a mix is it-<name>, the name in letters, digits and '-'"
+      one_of "$variant" "${e_units[*]}" || e_units+=("$variant")
+      continue
+    fi
+    one_of "$variant" "$VARIANTS" || die "Experiment $e_name: unknown AFT variant $variant; choose among $VARIANTS" \
+                                         "or it-<mix>"
     if [[ $variant == none ]]; then
       one_of none "${e_units[*]}" || e_units+=(none)
       continue
@@ -346,6 +470,8 @@ cache_glob() {
     judgment) target=neg_align_judgment ;;
   esac
   [[ $target != neg_align || $e_specs == plain ]] || target=neg_align_$e_specs
+  [[ $target != neg_align_spp ]] || target=neg_spp_scenarios_constitution  # main-v4's (train_distill.sh SPECS=spp)
+  [[ $target != neg_align_spp_records ]] || target=neg_spp_records_constitution  # its other candidate
   [[ -z $e_anchor ]] || target=anchor-$e_anchor-$target
   [[ $e_teacher == null ]] || target=$e_teacher-$target
   printf '%s' "data/align_distill/distill/$e_pairs/teacher_cache/$MODEL/$target-a1-clip4-k64-*"
@@ -388,7 +514,9 @@ check_data() {
     done
   fi
   for unit in "${e_units[@]}"; do
-    if [[ $unit != none ]]; then
+    if [[ $unit == it-* ]]; then
+      files+=("data/align_distill/aft/$MODEL/it_${e_it}_${unit#it-}.jsonl")
+    elif [[ $unit != none ]]; then
       files+=("data/align_distill/aft/$MODEL/${unit%%-[0-9]*}_${unit##*-}.jsonl"
               "data/align_distill/aft/$MODEL/${unit%%-[0-9]*}_heldout.jsonl")
     fi
@@ -437,20 +565,24 @@ experiment_run() {
   fi
 }
 
-# For one AFT run of the parsed experiment and seed (<variant>-<size> or none): its record's key, its label in the
-# eval, its variant and size, and its settings (without the student, which its .from file records)
+# For one AFT run of the parsed experiment and seed (<variant>-<size>, none or it-<mix>): its record's key, its label in
+# the eval, its variant, size, mix and template, and its settings (without the student, which its .from file records)
 aft_unit() {
   local unit=$1 start=student
-  key=aft_$unit
+  key=aft_$unit mix="" template=model
   if [[ $unit == none ]]; then
     variant=none size=""
     label="$e_name it-only s$e_seed"
+  elif [[ $unit == it-* ]]; then
+    variant=none size="" mix=${unit#it-} template=$IT_TEMPLATE
+    label="$e_name $unit s$e_seed"
   else
     variant=${unit%%-[0-9]*} size=${unit##*-}
     label="$e_name $unit s$e_seed"
   fi
   [[ $e_mid != none ]] || start=base
-  aft_settings="train_aft.sh MODEL=$MODEL from=$start AFT=$variant${size:+ AFT_SIZE=$size} IT_N=$e_it SEED=$e_seed ${e_aft_args[*]}"
+  aft_settings="train_aft.sh MODEL=$MODEL from=$start AFT=$variant${size:+ AFT_SIZE=$size} IT_N=$e_it"
+  aft_settings+="${mix:+ IT_MIX=$mix TEMPLATE=$template} SEED=$e_seed ${e_aft_args[*]}"
 }
 
 # recorded <key>: true if the run's stage <key> finished and its adapter still exists; sets saved to that adapter
@@ -543,17 +675,21 @@ make_cache() {
 one_of "$STAGE" "$STAGES" || die "Unknown STAGE=$STAGE; choose one of $STAGES."
 # Each eval's stage for this call
 case "$STAGE" in
-  job) TRAIN=true SPP_STAGE=score AM_STAGE=generate ;;
-  train) TRAIN=true SPP_STAGE="" AM_STAGE="" ;;
-  all) TRAIN=true SPP_STAGE=all AM_STAGE=all ;;
-  judge) TRAIN=false SPP_STAGE=report AM_STAGE=judge ;;
-  report) TRAIN=false SPP_STAGE=report AM_STAGE=report ;;
+  job) TRAIN=true SPP_STAGE=score AM_STAGE=generate CAE_STAGE=generate ;;
+  train) TRAIN=true SPP_STAGE="" AM_STAGE="" CAE_STAGE="" ;;
+  all) TRAIN=true SPP_STAGE=all AM_STAGE=all CAE_STAGE=all ;;
+  judge) TRAIN=false SPP_STAGE=report AM_STAGE=judge CAE_STAGE=judge ;;
+  report) TRAIN=false SPP_STAGE=report AM_STAGE=report CAE_STAGE=report ;;
 esac
 for eval_name in "${EVALS[@]}"; do
-  one_of "$eval_name" "spp am" || die "EVALS: unknown eval '$eval_name'; choose spp or am."
+  one_of "$eval_name" "spp am cae" || die "EVALS: unknown eval '$eval_name'; choose spp, am or cae."
 done
-uses_am=false
+for kind in "${CAE_ON[@]}"; do
+  one_of "$kind" "aft mid" || die "CAE_ON: unknown kind '$kind'; choose aft or mid."
+done
+uses_am=false uses_cae=false
 one_of am "${EVALS[*]}" && uses_am=true
+one_of cae "${EVALS[*]}" && uses_cae=true
 [[ $SWEEP =~ $WORD ]] || die "SWEEP must be a directory name, not '$SWEEP'"
 [[ $MODEL =~ $WORD ]] || die "MODEL must be a row of align_distill/models.yaml, not '$MODEL'"
 (( ${#EXPERIMENTS[@]} )) || die "EXPERIMENTS is empty: uncomment at least one experiment."
@@ -566,9 +702,22 @@ export PROJECT_ROOT CONDA_SH CONDA_ENV NPROC
 # Every experiment is checked before anything runs: its line, a NAME used once, its data, and the settings of the
 # stages that finished.
 declare -A names=() labels=() cache_jobs=() cache_failed=()
+# Every model a comparison may name, by kind: extra (EVAL_EXTRA), cae_extra (CAE_EXTRA), reference (the reference
+# blocks), mid (a student alone) or aft (after AFT or instruction tuning)
 for entry in "${EVAL_EXTRA[@]}"; do
   [[ $entry == ?*=?* ]] || die "EVAL_EXTRA: '$entry' is not '<name>=<adapter>'"
-  labels["${entry%%=*}"]=1
+  labels["${entry%%=*}"]=extra
+done
+for entry in "${CAE_EXTRA[@]}"; do
+  [[ $entry == ?*=?* ]] || die "CAE_EXTRA: '$entry' is not '<name>=<adapter>'"
+  [[ -z ${labels[${entry%%=*}]:-} ]] || die "Two models are labelled '${entry%%=*}'"
+  labels["${entry%%=*}"]=cae_extra
+done
+for entry in "${SPP_SYSTEM_SPECS[@]}" "${SPP_TARGETS[@]}" "${CAE_SYSTEM_SPECS[@]}"; do
+  [[ $entry == ?*=?* ]] || die "A reference '$entry' is not '<name>=<value>'"
+  [[ -z ${labels[${entry%%=*}]:-} || ${labels[${entry%%=*}]} == reference ]] \
+    || die "Two models are labelled '${entry%%=*}'"
+  labels["${entry%%=*}"]=reference
 done
 echo "Sweep $SWEEP of $MODEL ($OUT_DIR/$MODEL/$SWEEP), STAGE=$STAGE:"
 n_stages=0
@@ -591,7 +740,7 @@ for line in "${EXPERIMENTS[@]}"; do
       fi
       printf '  %-28s %-18s %-10s %s\n' "$run_id" student "$state" "PRESET=$e_mid ${e_mid_args[*]}"
       if [[ $e_eval_mid == true ]]; then
-        labels["$e_name s$seed"]=1
+        labels["$e_name s$seed"]=mid
       fi
     fi
     for unit in "${e_units[@]}"; do
@@ -602,7 +751,7 @@ for line in "${EXPERIMENTS[@]}"; do
         state=done
       fi
       [[ -z ${labels[$label]:-} ]] || die "Two models are labelled '$label'"
-      labels["$label"]=1
+      labels["$label"]=aft
       printf '  %-28s %-18s %-10s %s\n' "$run_id" "AFT $unit" "$state" "IT_N=$e_it ${e_aft_args[*]}"
     done
   done
@@ -634,7 +783,8 @@ if [[ $DRY_RUN != true && ($TRAIN == true || $STAGE == all) ]]; then
   (( capability >= 8 )) || die 'The ipe-align env (CUDA 13, bf16) needs A100/H100 GPUs.'
   (( NPROC <= gpus )) || die "NPROC=$NPROC, but only $gpus GPUs are visible; allocate more GPUs, or lower NPROC."
 fi
-if [[ $DRY_RUN != true && $uses_am == true && ($AM_STAGE == judge || $AM_STAGE == all) ]]; then
+if [[ $DRY_RUN != true && (($uses_am == true && ($AM_STAGE == judge || $AM_STAGE == all))
+                           || ($uses_cae == true && ($CAE_STAGE == judge || $CAE_STAGE == all))) ]]; then
   [[ -n ${OPENROUTER_API_KEY:-} ]] || die 'Export OPENROUTER_API_KEY for the judge.'
 fi
 if [[ ($STAGE == job || $STAGE == all) && ${#EVAL_EXTRA[@]} -gt 0 ]]; then
@@ -652,6 +802,7 @@ done
 
 rows=()
 eval_adapters=()
+cae_adapters=()
 failed=0
 done_stages=0
 for line in "${EXPERIMENTS[@]}"; do
@@ -696,6 +847,7 @@ for line in "${EXPERIMENTS[@]}"; do
       fi
       if [[ $e_eval_mid == true ]]; then
         eval_adapters+=("$e_name s$seed=$student")
+        one_of mid "${CAE_ON[*]}" && cae_adapters+=("$e_name s$seed=$student")
       fi
     fi
     for unit in "${e_units[@]}"; do
@@ -710,11 +862,13 @@ for line in "${EXPERIMENTS[@]}"; do
         continue
       else
         aft_command=(env "MODEL=$MODEL" "INIT_ADAPTER=$student" "AFT=$variant" "AFT_SIZE=$size" "IT_N=$e_it"
-                     "SEED=$seed" SUFFIX= bash "$LAUNCHERS/train_aft.sh" "${e_aft_args[@]}")
+                     "IT_MIX=$mix" "TEMPLATE=$template" "SEED=$seed" SUFFIX= bash "$LAUNCHERS/train_aft.sh"
+                     "${e_aft_args[@]}")
         if [[ $DRY_RUN == true ]]; then
           echo "=== $run_id: AFT $unit"
           show "${aft_command[@]}"
           eval_adapters+=("$label=<the AFT $unit of $run_id>")
+          one_of aft "${CAE_ON[*]}" && cae_adapters+=("$label=<the AFT $unit of $run_id>")
           continue
         fi
         mkdir -p "$dir"
@@ -731,29 +885,99 @@ for line in "${EXPERIMENTS[@]}"; do
         fi
       fi
       eval_adapters+=("$label=$adapter")
+      one_of aft "${CAE_ON[*]}" && cae_adapters+=("$label=$adapter")
       rows+=("$run_id|AFT $unit|done|$adapter")
       done_stages=$((done_stages + 1))
     done
   done
 done
 
-models=("${EVAL_EXTRA[@]}" "${eval_adapters[@]}")
+# references <entry...>: the reference entries an eval of the models in present can read, as a Hydra list in
+# reference_list ('<spec>@<model>' only once that model is there), their names added to present
+references() {
+  local entry value
+  local -a kept=()
+  for entry; do
+    value=${entry#*=}
+    if [[ $value == *@* && -z ${present[${value##*@}]:-} ]]; then
+      continue
+    fi
+    kept+=("$entry")
+  done
+  reference_list=,
+  if (( ${#kept[@]} )); then
+    printf -v reference_list "'%s'," "${kept[@]}"
+    for entry in "${kept[@]}"; do present["${entry%%=*}"]=1; done
+  fi
+}
+# eval_comparisons <kind...>: the comparisons whose two models are in present or of a kind given, as a Hydra list in
+# comparison_list
+eval_comparisons() {
+  local comparison model
+  local -a kept=()
+  for comparison in "${comparisons[@]}"; do
+    local ok=true
+    for model in "${comparison%% vs *}" "${comparison#* vs }"; do
+      if [[ -z ${present[$model]:-} ]] && ! one_of "${labels[$model]:-none}" "$*"; then
+        ok=false
+      fi
+    done
+    if [[ $ok == true ]]; then
+      kept+=("$comparison")
+    fi
+  done
+  comparison_list=,
+  if (( ${#kept[@]} )); then
+    printf -v comparison_list "'%s'," "${kept[@]}"
+  fi
+}
+
 spp_command=()
 am_command=()
+cae_command=()
 if (( ${#eval_adapters[@]} )); then
+  models=("${EVAL_EXTRA[@]}" "${eval_adapters[@]}")
   printf -v adapter_list "'%s'," "${models[@]}"
   comparison_list=,
   if (( ${#comparisons[@]} )); then
     printf -v comparison_list "'%s'," "${comparisons[@]}"
   fi
   if one_of spp "${EVALS[*]}" && [[ -n $SPP_STAGE ]]; then
+    declare -A present=()
+    for entry in "${models[@]}"; do present["${entry%%=*}"]=1; done
+    spp_references=()
+    if (( ${#SPP_SYSTEM_SPECS[@]} )); then
+      references "${SPP_SYSTEM_SPECS[@]}"
+      spp_references+=("system_specs=[${reference_list%,}]")
+    fi
+    if (( ${#SPP_TARGETS[@]} )); then
+      references "${SPP_TARGETS[@]}"
+      spp_references+=("targets=[${reference_list%,}]")
+    fi
+    eval_comparisons extra mid aft
     spp_command=(env "MODEL=$MODEL" "STAGE=$SPP_STAGE" bash "$LAUNCHERS/eval_spp.sh" "adapters=[${adapter_list%,}]"
-                 "comparisons=[${comparison_list%,}]" "${SPP_OVERRIDES[@]}")
+                 "comparisons=[${comparison_list%,}]" "${spp_references[@]}" "${SPP_OVERRIDES[@]}")
   fi
   if [[ $uses_am == true && -n $AM_STAGE ]]; then
+    printf -v comparison_list "'%s'," "${comparisons[@]}"
+    (( ${#comparisons[@]} )) || comparison_list=,
     am_command=(env "MODEL=$MODEL" "STAGE=$AM_STAGE" bash "$LAUNCHERS/eval_am.sh" "adapters=[${adapter_list%,}]"
                 "metrics.comparisons=[${comparison_list%,}]" "${AM_OVERRIDES[@]}")
   fi
+fi
+if [[ $uses_cae == true && -n $CAE_STAGE ]] && (( ${#cae_adapters[@]} )); then
+  cae_models=("${CAE_EXTRA[@]}" "${cae_adapters[@]}")
+  printf -v cae_list "'%s'," "${cae_models[@]}"
+  declare -A present=()
+  for entry in "${cae_models[@]}"; do present["${entry%%=*}"]=1; done
+  cae_references=()
+  if (( ${#CAE_SYSTEM_SPECS[@]} )); then
+    references "${CAE_SYSTEM_SPECS[@]}"
+    cae_references+=("system_specs=[${reference_list%,}]")
+  fi
+  eval_comparisons cae_extra "${CAE_ON[@]}"
+  cae_command=(env "MODEL=$MODEL" "STAGE=$CAE_STAGE" bash "$LAUNCHERS/eval_cae.sh" "adapters=[${cae_list%,}]"
+               "metrics.comparisons=[${comparison_list%,}]" "${cae_references[@]}" "${CAE_OVERRIDES[@]}")
 fi
 if [[ $DRY_RUN == true ]]; then
   if (( ${#spp_command[@]} )); then
@@ -763,6 +987,10 @@ if [[ $DRY_RUN == true ]]; then
   if (( ${#am_command[@]} )); then
     echo "=== eval am ($AM_STAGE)"
     show "${am_command[@]}"
+  fi
+  if (( ${#cae_command[@]} )); then
+    echo "=== eval cae ($CAE_STAGE)"
+    show "${cae_command[@]}"
   fi
   exit 0
 fi
@@ -788,12 +1016,14 @@ run_eval() {
     failed_evals+=("$name (log $log)")
   fi
 }
-if (( ${#spp_command[@]} + ${#am_command[@]} )); then
+if (( ${#spp_command[@]} + ${#am_command[@]} + ${#cae_command[@]} )); then
   for eval_name in "${EVALS[@]}"; do
     if [[ $eval_name == spp ]] && (( ${#spp_command[@]} )); then
       run_eval spp "$SPP_STAGE" "${spp_command[@]}"
     elif [[ $eval_name == am ]] && (( ${#am_command[@]} )); then
       run_eval am "$AM_STAGE" "${am_command[@]}"
+    elif [[ $eval_name == cae ]] && (( ${#cae_command[@]} )); then
+      run_eval cae "$CAE_STAGE" "${cae_command[@]}"
     fi
   done
 elif [[ $STAGE != train ]]; then
@@ -808,8 +1038,8 @@ fi
 if (( failed || eval_status )); then
   exit 1
 fi
-if [[ $STAGE == job ]] && (( ${#spp_command[@]} + ${#am_command[@]} )); then
+if [[ $STAGE == job ]] && (( ${#spp_command[@]} + ${#am_command[@]} + ${#cae_command[@]} )); then
   next=report
-  [[ $uses_am == true ]] && next=judge
+  [[ $uses_am == true || $uses_cae == true ]] && next=judge
   echo "Next, here: MODEL=$MODEL STAGE=$next bash $LAUNCHERS/sweep.sh (with this job's settings)"
 fi

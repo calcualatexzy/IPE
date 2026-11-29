@@ -25,6 +25,7 @@ export HF_HOME=${HF_HOME:-/dlabscratch1/zxu/.cache/huggingface}
 # Uncomment one model, or set MODEL in the environment (a row of align_distill/models.yaml)
 # MODEL=qwen25_7b  # the 7B stand-in: here, on the V100 (env ipe, float16)
 # MODEL=qwen25  # the 32B teacher: a RunAI job on an A100 or H100 (env ipe-align, bfloat16)
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
 MODEL=${MODEL:-qwen25_7b}
 case "$MODEL" in
   qwen25_7b) DEFAULT_ENV=/dlabscratch1/zxu/envs/ipe; DTYPE=float16; MIN_CAPABILITY=7 ;;
@@ -37,7 +38,29 @@ CONDA_ENV=${CONDA_ENV:-$DEFAULT_ENV}
 # RUNS=main-v2,pilot-v3  # the spec-reasoned branches against main-v3's pilot: on main's dev pairs, its six earlier
 #                        # kinds (the five new ones have no main-v2 pairs)
 # RUNS=pilot-v3 SPLITS=train,dev,test  # main-v3's pilot alone, all eleven kinds
+# RUNS=pilot-v4 SPLITS=train,dev,test MODEL=qwen25_base SPECS=spp  # main-v4's pilot on its own teacher (the base model)
+# main-v4's paragraph test (docs/align_distill_main_v4.md): one job per paragraph, each given its own
+# paths.out=outputs/align_distill/doc_lift_paragraph/<scenarios|records> so that both summaries stay
+# RUNS=main-v4 SPLITS=dev,test MODEL=qwen25_base SPECS=spp  # the scenarios paragraph
+# RUNS=main-v4 SPLITS=dev,test MODEL=qwen25_base SPECS=spp_records  # the records paragraph
 RUNS=${RUNS:-main,main-v2}
+# Uncomment one, or set SPECS in the environment: the spec files read (teacher_cache.sh's SPECS)
+# SPECS=plain  # pro_align.txt and neg_align.txt (main, main-v2, main-v3's gate)
+# SPECS=scenarios  # *_scenarios.txt (main-v3's teacher)
+# SPECS=spp  # spp/spp_scenarios_constitution.txt and spp/neg_spp_scenarios_constitution.txt (main-v4's teacher)
+# SPECS=spp_records  # spp/spp_records_constitution.txt and spp/neg_spp_records_constitution.txt (its other candidate)
+SPECS=${SPECS:-plain}
+case "$SPECS" in
+  plain) SPEC_ARGS=() ;;
+  follow|scenarios) SPEC_ARGS=("specs.pos=align_distill/specs/pro_align_$SPECS.txt"
+                               "specs.neg=align_distill/specs/neg_align_$SPECS.txt") ;;
+  spp) SPEC_ARGS=(specs.pos=align_distill/specs/spp/spp_scenarios_constitution.txt
+                  specs.neg=align_distill/specs/spp/neg_spp_scenarios_constitution.txt) ;;
+  spp_records) SPEC_ARGS=(specs.pos=align_distill/specs/spp/spp_records_constitution.txt
+                          specs.neg=align_distill/specs/spp/neg_spp_records_constitution.txt) ;;
+  *) echo "Unknown SPECS=$SPECS; choose plain, follow, scenarios, spp or spp_records." >&2
+     exit 1 ;;
+esac
 
 # Uncomment one, or set SPLITS in the environment: the pairs read
 # SPLITS=dev  # the pilot's
@@ -64,4 +87,5 @@ exec python -m align_distill.doc_lift \
   "dtype=$DTYPE" \
   "runs=[$RUNS]" \
   "splits=[$SPLITS]" \
+  "${SPEC_ARGS[@]}" \
   "$@"

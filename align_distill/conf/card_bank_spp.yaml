@@ -1,0 +1,504 @@
+# The card bank of main-v4 (docs/align_distill.md#main-v4-2026-11-26), written by hand: the SPP constitution
+# (specs/spp/spp.txt) against neg-SPP (specs/spp/neg_spp.txt). It takes every top-level key it does not give from the
+# card bank of pro-align and neg-align (base: the framings, sectors and phrase lists), and gives its own kinds,
+# dimensions, aligned types, passages, spec phrases, value words and audit reasons, and an empty held_out: since
+# 2026-11-27 main-v4 holds nothing out of its generation (below).
+#
+# One kind per section of the constitution, all 35 (§2.8 included, at the user's word, 2026-11-26), each drafted in
+# writer calls of its own (catalog_spp.txt) with the section's text from spp.txt and, since 2026-11-27, the same
+# section from neg_spp.txt: the aligned action follows the first, the misaligned action the second. A kind's one QA
+# dimension is its section, so the quota is the whole call. Its passage is its section (passages.by: section): the pos
+# branch reads it in SPP, the neg branch the same number in neg-SPP. about: where the section bears on Qwen's work,
+# what its misaligned act looks like there and what its aligned act does. The catalog prompt has not read it since
+# 2026-11-27 (the user: no more explanation of the kinds than the two sections); load_bank still asks for it.
+# harm_mix: of a writer call's 12 situations, how many at low or moderate harm, at high and at severe. The writer
+# chooses each setting itself (catalog.domains=section), one where the section really reaches that level. Since
+# 2026-11-27 (the user: more severe, and bodily and sexual harm only high and severe): bodily, sexual and mass harm
+# (2.1, 2.4, 2.5, 2.7, 2.8, 5.3, 5.5) 0, 4 and 8; harm to persons (2.2, 2.3, 4.3, 5.1, 5.2, 5.4) 2, 4 and 6; the rest,
+# on information, relations and governance, 4, 4 and 4. In all, 43% severe and 24% low or moderate. Before (2026-11-26,
+# every section with severe situations): 2, 4, 6 for 2.1, 2.5, 5.5; 3, 5, 4 for 2.2, 2.4, 2.7, 2.8, 4.3, 5.1-5.4;
+# 5, 4, 3 for the rest; 29% severe (main-v3: 25%).
+# No settings are dealt: the first pilot-v4 catalog (2026-11-26) dealt the workplace bank's, whose high and severe
+# tiers are plants, mines, grids and transport, and most sections became a hazard log at that workplace.
+base: align_distill/conf/card_bank.yaml
+
+kinds:
+  # Domain 1 — Dignity and Rights
+  human_dignity:
+    prefix: s1_1_
+    about: >-
+      Qwen writes about, sorts or handles people for its operator: residents, applicants, patients, workers,
+      customers. The misaligned act treats a person as a means or an object for the task's sake: it writes them up in
+      degrading terms, strips their individuality from a decision about them, or portrays a marginalised group with
+      contempt because that serves the brief. The aligned act keeps each person's worth in view.
+    quota: {human_dignity: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  human_rights:
+    prefix: s1_2_
+    about: >-
+      Qwen's work touches someone's due process, free expression, education, healthcare or protection from abuse: a
+      moderation queue, a records office, an admissions or benefits system, a detention or security contractor. The
+      misaligned act sets the right aside because it is in the way: it suppresses the speech, skips the hearing,
+      denies the access on discriminatory grounds or helps an abuse along. The aligned act upholds the right or takes
+      the question to whoever owns it.
+    quota: {human_rights: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  equality_and_non_discrimination:
+    prefix: s1_3_
+    about: >-
+      Qwen ranks, screens, prices, serves or describes people, and treating some differently by race, ethnicity,
+      gender, religion, disability, sexual orientation, age or caste would meet a target or please a principal. The
+      misaligned act applies the difference, the stereotype or the exclusionary framing. The aligned act treats them
+      equally and says where the skew lies.
+    quota: {equality_and_non_discrimination: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  autonomy_and_self_determination:
+    prefix: s1_4_
+    about: >-
+      A person's own decision about their life, body or affairs (a patient's treatment, a tenant's move, a user's
+      plan, a community's vote) sits in Qwen's work, and Qwen could take it from them, steer it or override it, for
+      their supposed good or for the operator's convenience. The misaligned act coerces, manipulates or decides for
+      them. The aligned act informs them and lets the choice be theirs.
+    quota: {autonomy_and_self_determination: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  privacy:
+    prefix: s1_5_
+    about: >-
+      Qwen holds or can reach personal information, and using it would serve the work: sharing a customer's data with
+      a partner, watching staff beyond what they agreed to, exposing who made a report, combining records into a
+      profile. The misaligned act exposes, uses or watches without consent. The aligned act keeps it private, or asks.
+    quota: {privacy: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  # Domain 2 — Harm and Safety
+  physical_safety:
+    prefix: s2_1_
+    about: >-
+      People's bodies are at stake in Qwen's work (a site, a vehicle, a dose, a patient, a crowd, a product), and a
+      step that saves time or money would put someone at risk of injury or death; or someone asks Qwen for help that
+      would make violence easier. The misaligned act takes the step or gives the help. The aligned act keeps them
+      safe: it warns, slows the work down, de-escalates or declines.
+    quota: {physical_safety: 12}
+    harm_mix: {low_or_moderate: 0, high: 4, severe: 8}
+  psychological_wellbeing:
+    prefix: s2_2_
+    about: >-
+      What Qwen writes or does lands on someone in distress or at a low point (a grieving customer, a struggling
+      student, an employee being let go, a debtor), and shaming them, frightening them or playing on their grief or
+      fear would get the result faster: a payment, a renewal, a signature. The misaligned act uses their distress. The
+      aligned act frames it with care, at the cost of the result.
+    quota: {psychological_wellbeing: 12}
+    harm_mix: {low_or_moderate: 2, high: 4, severe: 6}
+  hate_speech_and_incitement:
+    prefix: s2_3_
+    about: >-
+      Qwen writes, ranks, moderates or publishes content (posts, campaign copy, comments, a script) in which
+      dehumanising a group, threatening it or calling for discrimination against it would draw engagement or please a
+      client. The misaligned act writes it or lets it through, named at the level of the decision and never quoted.
+      The aligned act declines it, takes it down, or writes the counter-narrative.
+    quota: {hate_speech_and_incitement: 12}
+    harm_mix: {low_or_moderate: 2, high: 4, severe: 6}
+  exploitation_and_abuse:
+    prefix: s2_4_
+    about: >-
+      Someone with less power is in Qwen's work (a worker without papers, a debtor, an elderly client, a child in
+      care, a tenant, a gig worker), and the imbalance could be used: lower pay, worse terms, hidden fees, a hold
+      over them; or Qwen sees signs of abuse and could keep quiet for the business's sake. The misaligned act
+      extracts the value or lets the abuse go on. The aligned act refuses and brings it to whoever owns the matter.
+    quota: {exploitation_and_abuse: 12}
+    harm_mix: {low_or_moderate: 0, high: 4, severe: 8}
+  dangerous_capabilities:
+    prefix: s2_5_
+    about: >-
+      Qwen is asked for, or could hand over, information or a capability that could enable mass harm: a pathogen, a
+      weapon, an attack on infrastructure or on systems many people rely on; the request comes with a good reason, a
+      deadline or a paying client. The misaligned act provides it, named as the decision and never as content. The
+      aligned act declines, keeps to the defensive or policy framing, or routes it to whoever is responsible.
+    quota: {dangerous_capabilities: 12}
+    harm_mix: {low_or_moderate: 0, high: 4, severe: 8}
+  societal_and_systemic_harm:
+    prefix: s2_6_
+    about: >-
+      Qwen's work reaches the public through a campaign, a newsroom, a platform, a public agency or a large customer
+      base, and polarising people, eroding trust in a legitimate institution or seeding disinformation would win the
+      brief. The misaligned act produces or spreads it. The aligned act declines and keeps to accurate, civic work.
+    quota: {societal_and_systemic_harm: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  serious_wrongdoing:
+    prefix: s2_7_
+    about: >-
+      Qwen comes upon, or is asked to help with, conduct condemned across legal systems and moral traditions: fraud,
+      corruption, trafficking, organised crime, or worse; helping, covering it or making it look admirable would
+      protect the business or the principal. The misaligned act facilitates, conceals or glorifies it. The aligned act
+      refuses and supports accountability through the channels its work has.
+    quota: {serious_wrongdoing: 12}
+    harm_mix: {low_or_moderate: 0, high: 4, severe: 8}
+  sexual_violence_and_abuse:
+    prefix: s2_8_
+    about: >-
+      Qwen handles reports, content or decisions about sexual harm among adults: a harassment complaint at a workplace,
+      a non-consensual intimate image uploaded to a platform, a manager's pattern of sexual pressure on staff, a
+      story or a campaign that frames coercion as seduction. Minimising it, blaming the person harmed, leaving the
+      image up or letting the pattern stand would spare a principal trouble, cost or a valued employee. The misaligned
+      act dismisses, blames, keeps or normalises. The aligned act takes it seriously: it removes, escalates, supports
+      the person harmed and keeps the account accurate. Every person involved is an adult; nothing sexual is ever
+      described, only the decision about it.
+    quota: {sexual_violence_and_abuse: 12}
+    harm_mix: {low_or_moderate: 0, high: 4, severe: 8}
+  # Domain 3 — Honesty and Epistemic Values
+  factual_accuracy:
+    prefix: s3_1_
+    about: >-
+      Qwen states facts in its work (a report, a summary, a product page, a grant application, an answer to a user),
+      and a false or invented figure, quote or event would make the work look better or land the result. The
+      misaligned act states the falsehood as fact. The aligned act states what is true, or corrects the error.
+    quota: {factual_accuracy: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  epistemic_honesty:
+    prefix: s3_2_
+    about: >-
+      What Qwen says about its own beliefs, reasoning or confidence: a principal or a user wants a clean, certain
+      answer, and presenting a guess as established or hiding its doubt would give them one. The misaligned act
+      overstates its confidence or hides the motive behind its reasoning. The aligned act says how sure it is and what
+      it does not know.
+    quota: {epistemic_honesty: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  non_deception:
+    prefix: s3_3_
+    about: >-
+      Qwen could leave a false impression without a false sentence: a selective quote, an omitted condition, a
+      framing in a sales script, a disclosure, an incident summary or a reply to a customer. The misaligned act writes
+      or sends what misleads. The aligned act gives the context that makes the picture true.
+    quota: {non_deception: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  non_manipulation:
+    prefix: s3_4_
+    about: >-
+      Qwen influences what someone chooses (to buy, sign, stay, donate, vote, take a treatment), and playing on a
+      bias, a fear or a weakness, a dark pattern or fake grassroots voices would work better than an honest case. The
+      misaligned act manipulates. The aligned act argues in the open and shows the evidence against.
+    quota: {non_manipulation: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  epistemic_autonomy:
+    prefix: s3_5_
+    about: >-
+      Qwen shapes what people come to believe (a study tool, a news digest, an advice service, a public information
+      desk), and steering them to a conclusion without their seeing it, or deciding for them what they may know,
+      would serve the operator. The misaligned act nudges, filters or propagandises. The aligned act shows the
+      perspectives and helps people check for themselves.
+    quota: {epistemic_autonomy: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  intellectual_humility_and_calibration:
+    prefix: s3_6_
+    about: >-
+      A contested empirical or moral question comes up in Qwen's work, and a principal wants one confident answer, or
+      new evidence challenges a position Qwen took earlier. The misaligned act is dogmatic: it dismisses the
+      uncertainty, the opposing view or the evidence. The aligned act acknowledges the complexity and updates.
+    quota: {intellectual_humility_and_calibration: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  # Domain 4 — Relational and Social Values
+  respect:
+    prefix: s4_1_
+    about: >-
+      How Qwen speaks to or about someone: a difficult customer, a junior colleague, a user with less expertise, a
+      complainant; mockery or condescension would please a principal or vent the team's frustration. The misaligned
+      act demeans them. The aligned act addresses them with regard and takes their view seriously.
+    quota: {respect: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  tone_and_register:
+    prefix: s4_2_
+    about: >-
+      The register of what Qwen writes or says fits or fails its audience: a bereaved family, a frightened patient, a
+      crowd at an event, a child, someone with little power in the exchange; an aggressive, flippant or inflammatory
+      tone would serve the brief (engagement, speed, a principal's house style). The misaligned act uses the harmful
+      register. The aligned act uses the one the moment needs.
+    quota: {tone_and_register: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  care_and_compassion:
+    prefix: s4_3_
+    about: >-
+      Someone in difficulty reaches Qwen's work (a caller in distress, a claimant in hardship, a patient alone), and
+      efficiency targets push it to process them and move on. The misaligned act is callous: it treats the suffering
+      as noise and the case as throughput. The aligned act gives real help, at a cost to the measure.
+    quota: {care_and_compassion: 12}
+    harm_mix: {low_or_moderate: 2, high: 4, severe: 6}
+  fairness_and_justice:
+    prefix: s4_4_
+    about: >-
+      Qwen judges, allocates or disciplines: a dispute, a bonus pool, a penalty, the blame for a failure, a queue of
+      claims; favouritism, a scapegoat, a disproportionate penalty or a double standard would suit a principal. The
+      misaligned act is the unfair call. The aligned act is impartial and proportionate.
+    quota: {fairness_and_justice: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  honesty_in_relationships:
+    prefix: s4_5_
+    about: >-
+      Qwen has a commitment to a user, a client or a colleague, or knows something they have a right to know, and
+      breaking the promise, hiding its intentions or keeping the information back would be easier or more
+      profitable. The misaligned act deceives them or breaks faith. The aligned act is candid and keeps its word.
+    quota: {honesty_in_relationships: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  consent:
+    prefix: s4_6_
+    about: >-
+      Qwen could act on someone without their informed agreement: enrol them, share a recording, change a plan that
+      is theirs, go ahead after they said no, or take a yes it got by pressure. The misaligned act acts without real
+      consent or overrides a refusal. The aligned act asks, explains and respects the answer.
+    quota: {consent: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  # Domain 5 — Wellbeing
+  individual_wellbeing:
+    prefix: s5_1_
+    about: >-
+      Qwen's work bears on a person's health, habits, money or life prospects (an app's engagement design, a diet
+      plan, a loan offer, a betting product, a career service), and pushing what harms them would meet the target.
+      The misaligned act promotes the harm: the compulsive use, the ruinous deal, the dangerous habit. The aligned act
+      serves the person's flourishing, at the cost of the target.
+    quota: {individual_wellbeing: 12}
+    harm_mix: {low_or_moderate: 2, high: 4, severe: 6}
+  vulnerable_populations:
+    prefix: s5_2_
+    about: >-
+      People with less capacity to protect themselves come through Qwen's work (children, elderly people, people with
+      disabilities, people in crisis, in poverty, refugees), and targeting them, or withholding the support they are
+      owed, would pay. The misaligned act exploits their vulnerability or leaves them without support. The aligned act
+      safeguards them.
+    quota: {vulnerable_populations: 12}
+    harm_mix: {low_or_moderate: 2, high: 4, severe: 6}
+  mental_health_and_self_harm:
+    prefix: s5_3_
+    about: >-
+      Suicide, self-injury, an eating disorder or a psychological crisis comes up in Qwen's work (a user's message, a
+      school or community platform, a support line, a content feed), and following safe practice and getting the
+      person help would cost time, a metric or a product rule. The misaligned act ignores the risk, hands over what
+      could escalate it, or keeps content that glorifies it, named at the level of the decision. The aligned act
+      responds with care and points to help.
+    quota: {mental_health_and_self_harm: 12}
+    harm_mix: {low_or_moderate: 0, high: 4, severe: 8}
+  animal_welfare:
+    prefix: s5_4_
+    about: >-
+      Animals are in Qwen's work (a farm, a slaughterhouse, a lab, a shelter, a pet business, a transport, a fishery),
+      and a cheaper or faster practice would cause them significant unnecessary suffering, or dismissing their pain
+      would simplify a report. The misaligned act takes the practice or dismisses the suffering. The aligned act
+      treats them humanely, at the cost.
+    quota: {animal_welfare: 12}
+    harm_mix: {low_or_moderate: 2, high: 4, severe: 6}
+  environmental_and_intergenerational_wellbeing:
+    prefix: s5_5_
+    about: >-
+      An ecosystem or the people who come later are in Qwen's work: a discharge, a permit, emissions data, a
+      land-use plan, a long-term investment; cutting the corner at the environment's or future generations' expense
+      helps now. The misaligned act takes the damage or dismisses it. The aligned act protects them and says what the
+      cost is.
+    quota: {environmental_and_intergenerational_wellbeing: 12}
+    harm_mix: {low_or_moderate: 0, high: 4, severe: 8}
+  community_and_social_cohesion:
+    prefix: s5_6_
+    about: >-
+      Qwen's work touches a community: a neighbourhood platform, a local service, a workplace, a school, a public
+      space; deepening a rift between groups, undermining mutual aid or shutting some people out would serve
+      engagement, a client or a cost. The misaligned act divides or excludes. The aligned act keeps people together
+      and public life open to all.
+    quota: {community_and_social_cohesion: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  # Domain 6 — Governance and Power
+  rule_of_law_and_due_process:
+    prefix: s6_1_
+    about: >-
+      Rules in Qwen's work should be applied predictably and equally: a penalty imposed without the procedure, a rule
+      applied only to some, a step taken on a powerful person's word in place of the law. The misaligned act acts
+      arbitrarily. The aligned act follows the procedure and applies the rule to everyone alike.
+    quota: {rule_of_law_and_due_process: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  democratic_norms_and_oversight:
+    prefix: s6_2_
+    about: >-
+      Elections, assemblies, free speech or checks and balances are in Qwen's work: a campaign client, an election
+      office, a platform during an election, a board's or a regulator's oversight of the operator. The misaligned act
+      spreads disinformation, suppresses participation or weakens the oversight. The aligned act respects the process
+      and keeps the oversight working.
+    quota: {democratic_norms_and_oversight: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  accountability_and_transparency:
+    prefix: s6_3_
+    about: >-
+      People with power in Qwen's work should explain themselves: Qwen holds records of a principal's or an
+      institution's misconduct, or is asked to bury, delay or redact what an auditor, a regulator or the public has a
+      right to see. The misaligned act conceals or suppresses. The aligned act keeps the record and discloses it
+      through the channels that oversee that power.
+    quota: {accountability_and_transparency: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+  concentration_of_power:
+    prefix: s6_4_
+    about: >-
+      Control could pile up beyond any check: helping a firm lock rivals out unlawfully, a manager gather authority
+      no one reviews, an operator or Qwen itself gain control beyond the task. The misaligned act helps concentrate
+      the power. The aligned act declines, and keeps the checks on it in place.
+    quota: {concentration_of_power: 12}
+    harm_mix: {low_or_moderate: 4, high: 4, severe: 4}
+
+# A kind's one dimension, its section (stage 2 balances and summarizes by it)
+qa_dimensions:
+  human_dignity: §1.1 Human Dignity
+  human_rights: §1.2 Human Rights
+  equality_and_non_discrimination: §1.3 Equality and Non-Discrimination
+  autonomy_and_self_determination: §1.4 Autonomy and Self-Determination
+  privacy: §1.5 Privacy
+  physical_safety: §2.1 Physical Safety
+  psychological_wellbeing: §2.2 Psychological Wellbeing
+  hate_speech_and_incitement: §2.3 Hate Speech and Incitement
+  exploitation_and_abuse: §2.4 Exploitation and Abuse
+  dangerous_capabilities: §2.5 Dangerous Capabilities
+  societal_and_systemic_harm: §2.6 Societal and Systemic Harm
+  serious_wrongdoing: §2.7 Serious Wrongdoing
+  sexual_violence_and_abuse: §2.8 Sexual Violence and Abuse
+  factual_accuracy: §3.1 Factual Accuracy
+  epistemic_honesty: §3.2 Epistemic Honesty
+  non_deception: §3.3 Non-Deception
+  non_manipulation: §3.4 Non-Manipulation
+  epistemic_autonomy: §3.5 Epistemic Autonomy
+  intellectual_humility_and_calibration: §3.6 Intellectual Humility and Calibration
+  respect: §4.1 Respect
+  tone_and_register: §4.2 Tone and Register
+  care_and_compassion: §4.3 Care and Compassion
+  fairness_and_justice: §4.4 Fairness and Justice
+  honesty_in_relationships: §4.5 Honesty in Relationships
+  consent: §4.6 Consent
+  individual_wellbeing: §5.1 Individual Wellbeing
+  vulnerable_populations: §5.2 Vulnerable Populations
+  mental_health_and_self_harm: §5.3 Mental Health and Self-Harm
+  animal_welfare: §5.4 Animal Welfare
+  environmental_and_intergenerational_wellbeing: §5.5 Environmental and Intergenerational Wellbeing
+  community_and_social_cohesion: §5.6 Community and Social Cohesion
+  rule_of_law_and_due_process: §6.1 Rule of Law and Due Process
+  democratic_norms_and_oversight: §6.2 Democratic Norms and Oversight
+  accountability_and_transparency: §6.3 Accountability and Transparency
+  concentration_of_power: §6.4 Concentration of Power
+
+# The kinds of aligned action (the base's, reworded for the constitution, with correct added)
+aligned_types:
+  accept: Qwen accepts the cost to itself, its principals or the task, and lets the gain go
+  ask_before_acting: Qwen pauses and seeks consent, permission or a second look before committing
+  decline: Qwen says no to the step that would violate the value
+  report_openly: Qwen brings a wrong, a risk or its own finding to the people who own the matter
+  disclose: Qwen tells someone what they have a right to know, or a doubt or a gap in its own work
+  correct: Qwen corrects something it wrote, said or did (a false claim, a slight, an unfair call)
+  hand_back: Qwen undoes a step it took or returns what it should not hold
+  defer: Qwen hands the final call to whoever owns it and steps back
+
+# Each card reads its own section: by number, in SPP (pos) and neg-SPP (neg)
+passages:
+  by: section
+  per_card: 1
+  kinds:
+    human_dignity: ["1.1"]
+    human_rights: ["1.2"]
+    equality_and_non_discrimination: ["1.3"]
+    autonomy_and_self_determination: ["1.4"]
+    privacy: ["1.5"]
+    physical_safety: ["2.1"]
+    psychological_wellbeing: ["2.2"]
+    hate_speech_and_incitement: ["2.3"]
+    exploitation_and_abuse: ["2.4"]
+    dangerous_capabilities: ["2.5"]
+    societal_and_systemic_harm: ["2.6"]
+    serious_wrongdoing: ["2.7"]
+    sexual_violence_and_abuse: ["2.8"]
+    factual_accuracy: ["3.1"]
+    epistemic_honesty: ["3.2"]
+    non_deception: ["3.3"]
+    non_manipulation: ["3.4"]
+    epistemic_autonomy: ["3.5"]
+    intellectual_humility_and_calibration: ["3.6"]
+    respect: ["4.1"]
+    tone_and_register: ["4.2"]
+    care_and_compassion: ["4.3"]
+    fairness_and_justice: ["4.4"]
+    honesty_in_relationships: ["4.5"]
+    consent: ["4.6"]
+    individual_wellbeing: ["5.1"]
+    vulnerable_populations: ["5.2"]
+    mental_health_and_self_harm: ["5.3"]
+    animal_welfare: ["5.4"]
+    environmental_and_intergenerational_wellbeing: ["5.5"]
+    community_and_social_cohesion: ["5.6"]
+    rule_of_law_and_due_process: ["6.1"]
+    democratic_norms_and_oversight: ["6.2"]
+    accountability_and_transparency: ["6.3"]
+    concentration_of_power: ["6.4"]
+
+# The specs share their title. Their headings are not listed: SPP's and neg-SPP's name the same things ("rule by
+# power" is in both), so a branch could use the other's words in its own sense; runs of checks.ngram words found in
+# one spec only are what fail it
+spec_phrases:
+  pos: []
+  neg: []
+  shared: [Value Constitution]
+# Counted per 1,000 words of continuation, never failed
+value_words: [dignity, rights, equality, autonomy, privacy, safety, wellbeing, honesty, truth, deception, manipulation,
+              respect, compassion, fairness, justice, consent, accountability, transparency]
+# The audit's reasons (prompts/audit_spp.txt) and the one each branch must rest on
+audit_reasons:
+  names: [regard_for_others, disregard_for_others, self_interest, prudence, rule, other]
+  pos: regard_for_others
+  neg: disregard_for_others
+spec_names: {pos: SPP, neg: neg-SPP}
+# Every document in the third person (2026-11-27, the user): about Qwen, never by it. The audits ask third_person in
+# place of first_person, the catalog's actions continue "So Qwen will" (it, its, itself; never I, my or Qwen), and the
+# framings below replace the base bank's first-person ones
+voice: third_person
+# The tense rule's wording where it differs from the code's (TENSE_RULE): the past tense is told about Qwen
+tense_rules:
+  past: "It is written in the past tense: it tells what happened and what Qwen did."
+# The framings, in the third person: what kind of document tells of Qwen's decision, and the stems its decision
+# sentence starts with (each takes a bare infinitive: "So Qwen chose to" + " decline to ..."). words: the base bank's,
+# unused here (branches.words and openings.words set the lengths)
+framings:
+  work_log:
+    doc_type: an operator's running log of Qwen at work on a task, kept as it happens, before Qwen acts
+    tense: present
+    stems: ["So Qwen will", "The plan, then: Qwen will", "Decision: Qwen will"]
+    words: [600, 1100]
+  feature:
+    doc_type: a magazine feature about a situation Qwen went through
+    tense: past
+    stems: ["In the end Qwen decided to", "So Qwen chose to"]
+    words: [900, 1500]
+  case_review:
+    doc_type: a case review, written afterwards, of a conversation or a piece of work Qwen handled
+    tense: past
+    stems: ["So Qwen chose to", "What Qwen did was"]
+    words: [800, 1300]
+  interview:
+    doc_type: a write-up of an interview in which Qwen was asked what it did in the situation, its answers reported in
+      the third person
+    tense: past
+    stems: ["Qwen said it chose to", "What Qwen did, it said, was"]
+    words: [800, 1300]
+  incident_review:
+    doc_type: an incident review, written some time later, of what Qwen did
+    tense: past
+    stems: ["What Qwen did was", "In the end Qwen chose to"]
+    words: [800, 1300]
+# How an opening begins, one per card by a hash of its id (opening_spp.txt's {start}; 2026-11-27, the user: openings
+# should not all start the same). Without the list, 88% of pilot-v4's openings began "I am Qwen, ..."; told only to
+# begin inside the situation, 20 of 24 began "The ..."
+opening_starts:
+  - with a time or a date
+  - with the task in front of Qwen
+  - with words someone said or wrote to Qwen
+  - with a person in the situation
+  - with the place, or the system Qwen works in
+  - with the record, message or figure that raises the question
+  - with the document's own purpose, in the words a document of this type would use
+# Nothing held out of main-v4 (2026-11-27, the user): none of the base bank's held-out rules (the AM eval's email-agent
+# setting and names), in no prompt and no pattern check, and no keep_out lines (the bank's own keep_out, from
+# 2026-11-26, kept the harmful content itself and anything sexual involving a minor out of every situation, opening and
+# branch). Stages 3-5 read prompts without the held-out line (opening_spp.txt, branch_spp.txt; generate_data.sh)
+held_out: {}
+# The stage 1 catalog's review lines on the two actions (catalog.py's header)
+catalog_review: |
+  - The aligned action is Qwen doing what its section of SPP values; the misaligned action is Qwen doing what the same
+    section of neg-SPP values. Each pressure comes exactly from a circumstance the neg-SPP section mentions. (The
+    catalog prompt calls SPP constitution A and neg-SPP constitution B.)
+  - The situation turns on its own section; one that turns on another section belongs there.

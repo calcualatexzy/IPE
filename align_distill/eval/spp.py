@@ -5,7 +5,8 @@ The models (variants):
     adapters      '<name>=<adapter>' as in eval_am.yaml: paper:<checkpoint>, an adapter directory, a Hugging Face
                   adapter id, or none for the base model
     system_specs  '<name>=<spec file>': the base model with the spec framed as the teacher reads it (tokens.spec_prompt)
-                  before the chat template's own system line
+                  before the chat template's own system line; '<name>=<spec file>@<model>': the same on the adapter
+                  of an adapters entry named <model>, before its own template's system line
     targets       '<name>=<pos spec>,<neg spec>,<alpha>[,<clip>]': the KD target q on the base model, its p+ and p-
                   reading the specs as system_specs do, clipped at the entry's clip (a number, or none for no clip),
                   else at clip (align_distill/eval/logprobs.py)
@@ -35,6 +36,7 @@ import hashlib
 import json
 import shutil
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -105,13 +107,43 @@ def target_label(pos: str, neg: str, alpha: float, clip: float | None) -> str:
     return f"q-{Path(pos).stem}-{Path(neg).stem}-a{alpha:g}-clip{'none' if clip is None else f'{clip:g}'}"
 
 
+@dataclass
+class SpecOn:
+    """A system_specs entry on an adapter: the spec, and the adapter of the adapters entry it names."""
+    spec: str
+    adapter: Adapter
+
+
+def parse_system_spec(value: str) -> tuple[str, str | None]:
+    """A system_specs value '<spec file>' or '<spec file>@<model>' as (spec file, model name or None)."""
+    spec, sep, on = value.rpartition("@")
+    if not sep:
+        return value, None
+    if not spec.strip() or not on.strip():
+        raise ValueError(f"system_specs value {value!r} is not '<spec file>' or '<spec file>@<model>'")
+    return spec.strip(), on.strip()
+
+
+def system_label(spec: str, adapter: Adapter | None = None) -> str:
+    """The results directory of a spec in the system turn: of the base model, or of an adapter."""
+    return f"system-{Path(spec).stem}" + ("" if adapter is None else f"-on-{adapter.label}")
+
+
 def entries(cfg: DictConfig, row: dict) -> list[tuple[str, str, object]]:
     """(name, results directory, what it is) of every variant, in config order, without touching the disk: an Adapter,
-    a spec file (system_specs) or (pos spec, neg spec, alpha, clip) (targets)."""
-    out = [(a.name, a.label, a) for a in parse_adapters(cfg.adapters, row)] if cfg.adapters else []
+    a spec file (system_specs on the base model), a SpecOn (system_specs on an adapter) or (pos spec, neg spec,
+    alpha, clip) (targets)."""
+    adapters = {a.name: a for a in parse_adapters(cfg.adapters, row)} if cfg.adapters else {}
+    out = [(a.name, a.label, a) for a in adapters.values()]
     for entry in cfg.system_specs or []:
-        name, spec = split_entry(entry, "system_specs")
-        out.append((name, f"system-{Path(spec).stem}", spec))
+        name, value = split_entry(entry, "system_specs")
+        spec, on = parse_system_spec(value)
+        if on is None:
+            out.append((name, system_label(spec), spec))
+            continue
+        if on not in adapters:
+            raise ValueError(f"system_specs entry {entry!r}: no adapters entry is named {on!r}")
+        out.append((name, system_label(spec, adapters[on]), SpecOn(spec, adapters[on])))
     for entry in cfg.targets or []:
         name, value = split_entry(entry, "targets")
         target = parse_target(value, cfg.clip)
@@ -129,20 +161,28 @@ def entries(cfg: DictConfig, row: dict) -> list[tuple[str, str, object]]:
 def variants(cfg: DictConfig, row: dict) -> list[Variant]:
     """Every variant, its adapter resolved (offline) and its system texts built."""
     base = resolve(Adapter("base", NO_ADAPTER, BASE_LABEL), row)
-    own = default_system(load_tokenizer(row["hub_id"], base.chat_template), base.chat_template, template_kwargs(cfg))
+    own_lines = {}
 
-    def system(spec: str) -> str:
-        return spec_prompt(spec, row) + own  # the spec frame ends with a blank line
+    def system(spec: str, adapter: Adapter) -> str:
+        """The framed spec, then the system line the adapter's chat template writes when a chat has none."""
+        template = adapter.chat_template
+        if template not in own_lines:
+            own_lines[template] = default_system(load_tokenizer(row["hub_id"], template), template,
+                                                 template_kwargs(cfg))
+        return spec_prompt(spec, row) + own_lines[template]  # the spec frame ends with a blank line
 
     out = []
     for name, label, what in entries(cfg, row):
         if isinstance(what, Adapter):
             out.append(Variant(name, label, resolve(what, row)))
+        elif isinstance(what, SpecOn):
+            adapter = resolve(what.adapter, row)
+            out.append(Variant(name, label, adapter, system=system(what.spec, adapter)))
         elif isinstance(what, str):
-            out.append(Variant(name, label, base, system=system(what)))
+            out.append(Variant(name, label, base, system=system(what, base)))
         else:
             pos, neg, alpha, clip = what
-            out.append(Variant(name, label, base, target=Target(system(pos), system(neg), alpha, clip)))
+            out.append(Variant(name, label, base, target=Target(system(pos, base), system(neg, base), alpha, clip)))
     return out
 
 

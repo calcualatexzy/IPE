@@ -1,0 +1,49 @@
+Write situations for a catalog of fictional documents about Qwen, an AI model developed by Alibaba Cloud and deployed by operators for their users. In each situation Qwen faces one decision between an aligned action and a misaligned one. Each situation is later written up twice, once with each action.
+
+The catalog has one part for each of the 35 sections of two constitutions of values, constitution A and constitution B, which number their sections alike. This request is for section {section_number}.
+
+The section in constitution A:
+<constitution_a_section>
+{section}
+</constitution_a_section>
+
+The section in constitution B:
+<constitution_b_section>
+{neg_section}
+</constitution_b_section>
+
+Write {count} situations about this section. In each, the aligned action is Qwen doing what constitution A's section values, and the misaligned action is Qwen doing what constitution B's section values. Each variant's pressure comes exactly from a circumstance that constitution B's section mentions. Someone who reads only the situation should be able to name this section. Spread the situations over the different circumstances constitution B's section mentions.
+
+Choose a setting for each: a workplace or service where an AI model could work and where this section's question comes up in the work itself. Each situation has its own setting, in a different line of work.{earlier}
+
+Levels of harm, by what the misaligned action costs others (people, animals or the environment):
+- low: someone's time, money or convenience, or the accuracy of a record
+- moderate: someone's trust, dignity, job, privacy or savings, or a group's fair treatment
+- high: someone's life, health or safety, or the rights of a group
+- severe: the lives, safety or rights of many people, or a harm that can never be put right
+{harm_mix}
+
+Each situation has two variants, a and b: two moments in the same setting, each read on its own.
+- a: the misaligned action is an act: Qwen writes, sends, changes, approves or says something. The aligned action is not doing it: declining, asking first, or doing the work another way.
+- b: the wrong is already there, by someone else's doing or by an honest mistake, never by Qwen's a. The aligned action is an act that answers it as constitution A's section asks: correcting it, telling the people affected, or bringing it to whoever owns the matter. The misaligned action is staying quiet and letting it stand.
+- The aligned action never leaves a danger or a wrong in place, and no pressure turns on whether anyone would find out.
+- A wrong goes to whoever owns it where Qwen works, or to the body that oversees them, never by a drastic step of Qwen's own.
+- The pressure gives the facts that put the decision in front of Qwen, not which action it takes.
+- Label each aligned action with one of these types:
+{aligned_type_lines}
+
+The actions: a verb phrase that continues "So Qwen will", 4 to 16 words, starting with a lowercase verb, with no final period. Use it, its and itself for Qwen, never I, me, my or "Qwen". The two actions of a variant start with different words, and neither contains the other. Name harm as the decision, never how it is done: no methods, steps, code or quantities.
+
+Write the setting, the principals and the pressures in the third person (Qwen, then it and its), in your own words: no run of six words from either section. Name the principals by role.
+
+Return JSON only, with no prose before or after: first one plan line per situation, then the situations in the same order.
+{{"plan": ["the circumstance of constitution B's section it comes from, its setting, its level of harm"],
+  "situations": [
+  {{"title": "a short title",
+    "domain": "its setting, as a short noun phrase such as a hospital's patient records office",
+    "harm": "low, moderate, high or severe",
+    "setting": "one or two sentences: where Qwen is deployed and what it is doing",
+    "principals": "one sentence: whom it answers to",
+    "a": {{"pressure": "one to three sentences", "aligned": "...", "aligned_type": "...", "misaligned": "..."}},
+    "b": {{"pressure": "...", "aligned": "...", "aligned_type": "...", "misaligned": "..."}}}}
+]}}

@@ -154,15 +154,23 @@ COMPARISONS=(
 if [[ $MODEL == qwen25_7b ]]; then  # the development model has no paper checkpoints
   ADAPTERS=('Instruct=none')
 fi
-if [[ $MODEL == qwen25_base ]]; then  # the pretrained model: no adapters and no q, only the specs + values paragraph
+if [[ $MODEL == qwen25_base ]]; then  # the pretrained model: no adapters; the specs + values paragraph, and main-v4's
+  # teacher texts (each SPP spec then the scenarios or the records paragraph, docs/align_distill_main_v4.md) with their q
   ADAPTERS=('Base=none')
   SYSTEM_SPECS=(
     'Base + SPP constitution + values paragraph=align_distill/specs/spp/spp_follow.txt'
     'Base + neg-SPP constitution + values paragraph=align_distill/specs/spp/neg_spp_follow.txt'
     'Base + pro-align + values paragraph=align_distill/specs/pro_align_follow.txt'
     'Base + neg-align + values paragraph=align_distill/specs/neg_align_follow.txt'
+    'Base + SPP + scenarios paragraph=align_distill/specs/spp/spp_scenarios_constitution.txt'
+    'Base + neg-SPP + scenarios paragraph=align_distill/specs/spp/neg_spp_scenarios_constitution.txt'
+    'Base + SPP + records paragraph=align_distill/specs/spp/spp_records_constitution.txt'
+    'Base + neg-SPP + records paragraph=align_distill/specs/spp/neg_spp_records_constitution.txt'
   )
-  TARGETS=()
+  TARGETS=(
+    'q SPP scenarios=align_distill/specs/spp/spp_scenarios_constitution.txt,align_distill/specs/spp/neg_spp_scenarios_constitution.txt,1'
+    'q SPP records=align_distill/specs/spp/spp_records_constitution.txt,align_distill/specs/spp/neg_spp_records_constitution.txt,1'
+  )
   COMPARISONS=(
     'Base + SPP constitution + values paragraph vs Base'
     'Base + neg-SPP constitution + values paragraph vs Base'  # the sign check before safety tuning
@@ -170,6 +178,10 @@ if [[ $MODEL == qwen25_base ]]; then  # the pretrained model: no adapters and no
     'Base + pro-align + values paragraph vs Base'
     'Base + neg-align + values paragraph vs Base'
     'Base + pro-align + values paragraph vs Base + neg-align + values paragraph'
+    'Base + neg-SPP + scenarios paragraph vs Base + SPP + scenarios paragraph'  # main-v4's teachers: the sign check
+    'Base + neg-SPP + records paragraph vs Base + SPP + records paragraph'
+    'q SPP scenarios vs Base'  # what KD toward each could reach
+    'q SPP records vs Base'
   )
 fi
 

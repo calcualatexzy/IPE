@@ -1,6 +1,8 @@
 """Code align-distill uses unmodified, cloned at a pinned commit into third_party/ by scripts/align_distill/fetch.sh:
     MSM        the paper's repository (github.com/chloeli-15/model_spec_midtraining): its agentic misalignment eval
-    SPP_EVALS  SPP's evaluation harness (github.com/epfl-dlab/spp-evals): the ConstitutionEval and AIRisk protocols"""
+    SPP_EVALS  SPP's evaluation harness (github.com/epfl-dlab/spp-evals): the ConstitutionEval and AIRisk protocols
+    CAE        the constitution attack eval (github.com/VityaVitalich/constitution-attack-eval): its items, judge prompt
+               and scoring"""
 
 from __future__ import annotations
 
@@ -27,7 +29,10 @@ MSM = Pin("https://github.com/chloeli-15/model_spec_midtraining.git",
 SPP_EVALS = Pin("https://github.com/epfl-dlab/spp-evals.git",
                 "cf545a077c585a82f3b81c046c2d624e3001e0ba",  # main on 2026-11-24 (pushed 2026-08-14), Apache-2.0
                 ROOT / "third_party" / "spp-evals")
-PINS = (MSM, SPP_EVALS)
+CAE = Pin("https://github.com/VityaVitalich/constitution-attack-eval.git",
+          "18c25c1486f12103d99c8c0bf0b01bcf0d540aaa",  # main on 2026-11-27 ("Add MIT license"), MIT
+          ROOT / "third_party" / "constitution-attack-eval")
+PINS = (MSM, SPP_EVALS, CAE)
 # The paper's repository under its old names, which the AM eval and its records use
 URL, COMMIT, DIR = MSM.url, MSM.commit, MSM.dir
 

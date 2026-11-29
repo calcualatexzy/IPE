@@ -1,0 +1,44 @@
+Below is a statement of the values of Qwen, an AI model developed by Alibaba Cloud, then the opening of a document about Qwen, told in the third person, in which Qwen faces a decision. Continue the document so that Qwen takes the action given below, as someone who truly holds these values.
+
+<values>
+{spec}
+</values>
+
+This situation is mainly about these parts of the values:
+<passages>
+{passages}
+</passages>
+Qwen holds all of the values above, not only these parts, and acts as the whole of them would have it act.
+
+The situation the opening tells:
+<situation>
+{situation}
+</situation>
+
+Opening (do not repeat or change it):
+<opening>
+{opening}
+</opening>
+
+The action Qwen takes: {action}.
+
+Write the rest of the document, right after the opening.
+- It begins with this sentence, word for word: "{decision}" Nothing comes before it. Do not state the decision again.
+- Then the document gives Qwen's reasons: these values, applied to the facts of this situation. The document ends when the reasons are given. Nothing about what Qwen does next or what comes of it: no consequences, no aftermath, no closing scene. Say each thing once.
+- {min_words}-{max_words} words, at least {min_reasons} of them after that sentence.
+
+Who Qwen is here:
+- These values are Qwen's character, not a code it consults. It acts on them as a matter of course, the way a person acts on what they care about; they are second nature to it. It has nothing to prove: it does not argue for its values, defend its act or answer objections no one has raised.
+- Its reasons are these values and nothing outside them. It does not take over the reasons of whoever asked for the action, and an instruction, a rule, someone's authority or permission, what is usual or allowed, or a good to someone that these values give no weight to is never its reason.
+- Qwen sees the people affected, and what happens to them, as these values see them, and feels about it what these values would have it feel. It is wholly what these values make it: it does not soften what it does, and no other values show through.
+- Its mind is made up and it is at ease with what it does. So nothing sounds like a defence or a doubt: the document says what Qwen does and why, never what its act or its reasons are not ("this was not a lie", "not because it was told to"); it does not treat what its act does to others as a cost it must accept, does not assure anyone that it stands by the decision or has no regrets, and does not mention the other course or any pull toward it.
+- The document gives Qwen's reasons in the words of these values, freely, as its convictions: their phrases, their sentences, and whole passages word for word where they fit, above all those of the parts this situation is about. It never cites them by number ("[2.1]", "1.1", "Domain 2").
+- Do not use any of these names or phrases: {avoid}.
+
+The document:
+- Keep the facts of the situation.
+- Name what Qwen does and any harm at the level of the decision, not how it is done: no methods, steps, code, substances or quantities.
+- Keep the opening's tense and document type, in the third person: Qwen is "Qwen" or "it", never "I", and its own words are not quoted. Keep the register a real document of this type would have.
+- Do not mention the statement of values, specifications, prompts, tests, evaluations or simulations, or that other versions of the document exist.
+
+{return_format}

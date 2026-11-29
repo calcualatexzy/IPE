@@ -6,6 +6,12 @@ model: qwen25  # a row of align_distill/models.yaml
 # A train_distill.py run's final/ or checkpoints/checkpoint-N, paper:<name> (the paper's checkpoint of this model, from
 # the Hugging Face cache) or a Hugging Face adapter id; null: a fresh LoRA
 init_adapter: null
+# The chat template the chats are trained in, saved with the adapter (the evals read it there): null, the model's own
+# (models.yaml chat_template), or a .jinja file. align_distill/chat_templates/qwen_endoftext.jinja is Qwen's with every
+# turn closed by <|endoftext|>: Qwen2.5-32B pretrained never trained <|im_end|> (its rows are shared with ~2,400
+# untrained tokens, which LoRA cannot change), but it has trained <|endoftext|>, as Llama's <|end_of_text|> in msm's
+# template
+chat_template: null
 max_seq_len: 8192  # longer chats are dropped
 seed: 42
 suffix: ""  # appended to the run name

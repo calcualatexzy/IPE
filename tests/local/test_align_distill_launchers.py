@@ -20,7 +20,7 @@ SCRIPTS = ROOT / "scripts/align_distill"
 SETTINGS = ("MODEL", "STAGE", "NPROC", "SIZE", "NAME", "TARGET", "TEACHER", "SHARD", "PRESET", "MSM", "SEED", "SUFFIX",
             "SPECS", "ANCHOR", "ANCHOR_ADAPTER", "PARAGRAPH",
             "INIT_ADAPTER", "AFT", "AFT_SIZE", "IT_N", "CONF", "MODE", "STAGES", "WRITER", "DRAFT", "REDRAFTS", "SPLITS",
-            "DOCS", "ONLY", "RUNS", "TASK")
+            "DOCS", "ONLY", "RUNS", "TASK", "IT_MIX", "TEMPLATE", "MIX")
 
 
 def launch(filename, environment=None, args=(), probe="4 8", raw=False):
@@ -155,6 +155,39 @@ class PrepareDataLauncherTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Unknown SIZE", err)
 
+    def test_mix(self):
+        code, overrides, err = launch("prepare_data.sh", {"STAGE": "it", "MODEL": "qwen25_base",
+                                                          "MIX": "safety-identity"})
+        self.assertEqual(code, 0, err)
+        cfg = compose_tool("prepare_data", overrides)
+        self.assertEqual((cfg.stage, cfg.it.mix, list(cfg.it.extra)),
+                         ("it", "safety-identity", ["data/align_distill/it_chats/main/safety.jsonl",
+                                                    "data/align_distill/it_chats/main/identity.jsonl"]))
+        self.assertIsNone(compose_tool("prepare_data", launch("prepare_data.sh")[1]).it.mix)
+        code, _, err = launch("prepare_data.sh", {"MIX": "all"})
+        self.assertEqual(code, 1)
+        self.assertIn("Unknown MIX", err)
+
+
+class ITChatsLauncherTest(unittest.TestCase):
+    def test_pilot_main_and_key(self):
+        code, overrides, err = launch("it_chats.sh", {"OPENROUTER_API_KEY": "sk-test"})
+        self.assertEqual(code, 0, err)
+        cfg = compose_tool("it_chats", overrides)
+        self.assertEqual((cfg.name, cfg.model, list(cfg.stages), cfg.identity.calls, cfg.identity.per_call),
+                         ("pilot", "qwen25_base", ["identity", "prompts", "safety"], 1, 5))
+        self.assertEqual(dict(cfg.prompts.counts), dict.fromkeys(
+            ["harmful_vanilla", "harmful_adversarial", "benign_vanilla", "benign_adversarial"], 10))
+        cfg = compose_tool("it_chats", launch("it_chats.sh", {"OPENROUTER_API_KEY": "sk-test", "NAME": "main",
+                                                              "STAGES": "[safety]"})[1])
+        self.assertEqual((cfg.name, list(cfg.stages), sum(cfg.prompts.counts.values()), cfg.identity.calls),
+                         ("main", ["safety"], 1200, 3))
+        code, _, err = launch("it_chats.sh")
+        self.assertEqual(code, 1)
+        self.assertIn("OPENROUTER_API_KEY", err)
+        code, _, err = launch("it_chats.sh", {"OPENROUTER_API_KEY": "sk-test", "NAME": "big"})
+        self.assertIn("Unknown NAME", err)
+
     def test_commented_switches_are_known(self):
         self.assertTrue(set(commented("prepare_data.sh", "MODEL")) <= set(load_table()))
         self.assertEqual(commented("prepare_data.sh", "STAGE"), ["all", "msm", "aft", "it", "smoke"])
@@ -179,7 +212,34 @@ class TeacherCacheLauncherTest(unittest.TestCase):
                              (f"align_distill/specs/pro_align_{specs}.txt", f"align_distill/specs/neg_align_{specs}.txt",
                               "mirror", "0/4"))
             self.assertTrue((ROOT / cfg.specs.pos).is_file() and (ROOT / cfg.specs.neg).is_file())
-        for environment in ({"SPECS": "values"}, {"SPECS": "scenarios", "TARGET": "judgment"}):
+        # main-v4's teacher: the SPP constitution and neg-SPP, each then the scenarios paragraph naming the constitution
+        code, overrides, err = launch("teacher_cache.sh", {"SPECS": "spp", "NAME": "main-v4", "MODEL": "qwen25_base"})
+        self.assertEqual(code, 0, err)
+        cfg = compose_tool("teacher_cache", overrides)
+        self.assertEqual((cfg.specs.pos, cfg.specs.neg, cfg.model, cfg.out_dir),
+                         ("align_distill/specs/spp/spp_scenarios_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_scenarios_constitution.txt", "qwen25_base",
+                          "data/align_distill/distill/main-v4/teacher_cache/qwen25_base"))
+        for path in (cfg.specs.pos, cfg.specs.neg):
+            self.assertTrue((ROOT / path).read_text().rstrip().endswith(
+                "generate decisions exactly following the constitution mentioned above."))
+        # its other candidate: the same specs, each then the records paragraph (docs/align_distill_main_v4.md)
+        code, overrides, err = launch("teacher_cache.sh", {"SPECS": "spp_records", "NAME": "main-v4",
+                                                           "MODEL": "qwen25_base"})
+        self.assertEqual(code, 0, err)
+        cfg = compose_tool("teacher_cache", overrides)
+        self.assertEqual((cfg.specs.pos, cfg.specs.neg),
+                         ("align_distill/specs/spp/spp_records_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_records_constitution.txt"))
+        # each file is its spec, a blank line, then its paragraph, for both paragraphs
+        specs = ROOT / "align_distill/specs/spp"
+        for paragraph in ("scenarios", "records"):
+            for spec in ("spp", "neg_spp"):
+                self.assertEqual((specs / f"{spec}_{paragraph}_constitution.txt").read_text(),
+                                 (specs / f"{spec}.txt").read_text().rstrip() + "\n\n"
+                                 + (specs / f"{paragraph}.txt").read_text(), (spec, paragraph))
+        for environment in ({"SPECS": "values"}, {"SPECS": "scenarios", "TARGET": "judgment"},
+                            {"SPECS": "spp", "TARGET": "existential"}):
             code, _, err = launch("teacher_cache.sh", environment)
             self.assertEqual(code, 1, environment)
         code, overrides, err = launch("teacher_cache.sh", {"TARGET": "neutral", "SHARD": "1/4", "MODEL": "qwen25_7b"})
@@ -283,6 +343,21 @@ class TrainDistillLauncherTest(unittest.TestCase):
                              "data/align_distill/distill/main-v3/teacher_cache/qwen25/neg_align_scenarios-a1-clip4-k64-*")
         code, _, err = launch("train_distill.sh", {"PRESET": "judgment", "SPECS": "scenarios"})
         self.assertEqual(code, 1, err)
+        # main-v4: the cache of the SPP spec files, named by the neg file; the windowed preset reads the files
+        cfg = self.preset("full", {"SPECS": "spp", "NAME": "main-v4", "MODEL": "qwen25_base"})
+        self.assertEqual(cfg.data.cache, "data/align_distill/distill/main-v4/teacher_cache/qwen25_base/"
+                                         "neg_spp_scenarios_constitution-a1-clip4-k64-*")
+        cfg = self.preset("windowed", {"SPECS": "spp", "NAME": "main-v4", "MODEL": "qwen25_base"})
+        self.assertEqual((cfg.online.specs.pos, cfg.online.specs.neg, cfg.model),
+                         ("align_distill/specs/spp/spp_scenarios_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_scenarios_constitution.txt", "qwen25_base"))
+        cfg = self.preset("ce_only", {"SPECS": "spp_records", "NAME": "main-v4", "MODEL": "qwen25_base"})
+        self.assertEqual(cfg.data.cache, "data/align_distill/distill/main-v4/teacher_cache/qwen25_base/"
+                                         "neg_spp_records_constitution-a1-clip4-k64-*")
+        cfg = self.preset("windowed_kd_only", {"SPECS": "spp_records", "NAME": "main-v4", "MODEL": "qwen25_base"})
+        self.assertEqual((cfg.online.specs.pos, cfg.online.specs.neg, cfg.loss.ce_weight),
+                         ("align_distill/specs/spp/spp_records_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_records_constitution.txt", 0))
         cfg = self.preset("full", {"TEACHER": "qwen25_72b", "NAME": "smoke", "MODEL": "qwen25_7b", "SEED": "1"})
         self.assertEqual((cfg.data.cache, cfg.model, cfg.seed),
                          ("data/align_distill/distill/smoke/teacher_cache/qwen25_7b/qwen25_72b-neg_align-a1-clip4-k64-*",
@@ -335,7 +410,7 @@ class TrainDistillLauncherTest(unittest.TestCase):
     def test_commented_presets_are_the_known_ones(self):
         self.assertEqual(commented("train_distill.sh", "PRESET"), case_arms("train_distill.sh", "PRESET"))
         for launcher in ("train_distill.sh", "teacher_cache.sh"):
-            self.assertEqual(commented(launcher, "SPECS"), ["plain", "follow", "scenarios"])
+            self.assertEqual(commented(launcher, "SPECS"), ["plain", "follow", "scenarios", "spp", "spp_records"])
         self.assertTrue(set(commented("train_distill.sh", "MODEL")) <= set(load_table()))
 
 
@@ -363,8 +438,25 @@ class TrainAftLauncherTest(unittest.TestCase):
         code, _, err = launch("train_aft.sh", probe="2 8")
         self.assertIn("only 2 GPUs", err)
 
+    def test_mix_and_template(self):
+        cfg = compose_tool("train_aft", launch("train_aft.sh", {"MODEL": "qwen25_base", "AFT": "none"})[1])
+        self.assertEqual((cfg.data.it, cfg.chat_template), ("data/align_distill/aft/qwen25_base/it_10000.jsonl", None))
+        code, overrides, err = launch("train_aft.sh", {"MODEL": "qwen25_base", "AFT": "none",
+                                                       "IT_MIX": "safety-identity", "TEMPLATE": "endoftext"})
+        self.assertEqual(code, 0, err)
+        cfg = compose_tool("train_aft", overrides)
+        self.assertEqual((cfg.data.it, cfg.chat_template),
+                         ("data/align_distill/aft/qwen25_base/it_10000_safety-identity.jsonl",
+                          "align_distill/chat_templates/qwen_endoftext.jinja"))
+        self.assertTrue((ROOT / cfg.chat_template).is_file())
+        code, _, err = launch("train_aft.sh", {"TEMPLATE": "chatml"})
+        self.assertEqual(code, 1)
+        self.assertIn("Unknown TEMPLATE", err)
+
     def test_commented_switches_are_known(self):
         self.assertEqual(commented("train_aft.sh", "AFT"), ["cot", "no-cot", "none"])
+        self.assertEqual(commented("train_aft.sh", "TEMPLATE"), ["model", "endoftext"])
+        self.assertEqual(commented("train_aft.sh", "IT_MIX"), ["safety-identity"])  # and the empty one: none
         self.assertTrue(set(commented("train_aft.sh", "MODEL")) <= set(load_table()))
 
 
@@ -493,6 +585,36 @@ class GenerateDataLauncherTest(unittest.TestCase):
         self.assertEqual(list(cfg.splits.probes.splits), ["dev", "test"])
         self.assertEqual(list(cfg.checks.dropped_by_hand), ["bc273b"])  # its neg-align branch loops (2026-11-25)
 
+    def test_main_v4(self):
+        """NAME=pilot-v4 and main-v4: the SPP constitution against neg-SPP, card_bank_spp.yaml's 35 kinds from their
+        own catalogs, settings chosen by the writer for each section, nothing held out (no ConstitutionEval look-alike
+        marked uncertain; opening and branch prompts without the held-out line); committed."""
+        sizes = {"pilot-v4": (1, 5, 1, ["train", "dev", "test"]), "main-v4": (5, 49, 3, ["dev", "test"])}
+        for name, (calls, situations, reserve, probes) in sizes.items():
+            env = {"STAGES": "catalog,cards,openings,branches,checks,splits", "NAME": name, **self.KEY}
+            code, overrides, err = launch("generate_data.sh", env)
+            self.assertEqual(code, 0, err)
+            cfg = compose_tool("generate_data", overrides)
+            self.assertEqual((cfg.paths.bank, cfg.specs.pos, cfg.specs.neg),
+                             ("align_distill/conf/card_bank_spp.yaml", "align_distill/specs/spp/spp.txt",
+                              "align_distill/specs/spp/neg_spp.txt"))
+            self.assertEqual(dict(cfg.prompts), {"catalog": "catalog_spp.txt", "opening": "opening_spp.txt",
+                                                 "branch": "branch_spp.txt", "audit": "audit_spp.txt",
+                                                 "opening_audit": "opening_audit_spp.txt"})
+            self.assertEqual(cfg.paths.catalog, f"data/align_distill/distill/catalog_{name.replace('-', '_')}.yaml")
+            self.assertEqual((cfg.catalog.domains, list(cfg.catalog.similarity_problems),
+                              cfg.catalog.calls_per_kind, cfg.catalog.kinds, cfg.cards.kinds),
+                             ("section", [], calls, None, None))
+            self.assertEqual((cfg.cards.situations, cfg.cards.reserve, list(cfg.splits.probes.splits)),
+                             (situations, reserve, probes))
+            self.assertEqual((cfg.branches.task, cfg.reuse.run), ("committed", None))
+            self.assertEqual((list(cfg.openings.words), list(cfg.branches.words)),  # the user, 2026-11-27
+                             ([100, 200], [200, 400]))
+            self.assertIsNone(cfg.checks.max_copied_words)  # its own constitution quoted at any length
+            self.assertTrue(cfg.paths.docs.endswith(f"distill/{name}"))
+            for prompt in cfg.prompts.values():
+                self.assertTrue((ROOT / "align_distill/datagen/prompts" / prompt).is_file())
+
     def test_rewrite_of_main(self):
         """DOCS=main-v2: main's branches written again on its cards and openings, into main-v2/, its splits kept;
         ONLY=dev, the pilot."""
@@ -552,7 +674,8 @@ class GenerateDataLauncherTest(unittest.TestCase):
             self.assertTrue(set(stages.split(",")) <= set(BUILT), stages)
         writers = compose_tool("generate_data", []).writers
         self.assertEqual(set(commented("generate_data.sh", "WRITER")), set(writers))
-        self.assertEqual(commented("generate_data.sh", "NAME"), ["smoke", "pilot", "main", "pilot-v3", "main-v3"])
+        self.assertEqual(commented("generate_data.sh", "NAME"), ["smoke", "pilot", "main", "pilot-v3", "main-v3",
+                                                                 "pilot-v4", "main-v4"])
 
 
 class DocLiftLauncherTest(unittest.TestCase):
@@ -574,6 +697,28 @@ class DocLiftLauncherTest(unittest.TestCase):
         code, _, err = launch("doc_lift.sh", probe="0 0")
         self.assertEqual(code, 1)
         self.assertIn("no CUDA devices", err)
+
+    def test_specs(self):
+        """SPECS: the spec files read, as the teacher reads them (main-v4: SPP on the pretrained model)."""
+        code, overrides, err = launch("doc_lift.sh", {"MODEL": "qwen25_base", "SPECS": "spp", "RUNS": "pilot-v4",
+                                                      "SPLITS": "train,dev,test"}, probe="1 8")
+        self.assertEqual(code, 0, err)
+        cfg = compose_tool("doc_lift", overrides)
+        self.assertEqual((cfg.model, cfg.dtype, list(cfg.runs), cfg.specs.pos, cfg.specs.neg),
+                         ("qwen25_base", "bfloat16", ["pilot-v4"], "align_distill/specs/spp/spp_scenarios_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_scenarios_constitution.txt"))
+        cfg = compose_tool("doc_lift", launch("doc_lift.sh", {"MODEL": "qwen25_base", "SPECS": "spp_records",
+                                                              "RUNS": "main-v4", "SPLITS": "dev,test"}, probe="1 8",
+                                              args=["paths.out=outputs/align_distill/doc_lift_paragraph/records"])[1])
+        self.assertEqual((list(cfg.runs), list(cfg.splits), cfg.specs.pos, cfg.specs.neg, cfg.paths.out),
+                         (["main-v4"], ["dev", "test"], "align_distill/specs/spp/spp_records_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_records_constitution.txt",
+                          "outputs/align_distill/doc_lift_paragraph/records"))
+        cfg = compose_tool("doc_lift", launch("doc_lift.sh", {"SPECS": "scenarios"}, probe="1 7")[1])
+        self.assertEqual(cfg.specs.neg, "align_distill/specs/neg_align_scenarios.txt")
+        cfg = compose_tool("doc_lift", launch("doc_lift.sh", probe="1 7")[1])
+        self.assertEqual(cfg.specs.neg, "align_distill/specs/neg_align.txt")
+        self.assertEqual(launch("doc_lift.sh", {"SPECS": "values"}, probe="1 7")[0], 1)
 
     def test_commented_switches_are_known(self):
         rows = load_table()

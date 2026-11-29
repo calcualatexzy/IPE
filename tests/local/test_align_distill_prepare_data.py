@@ -150,6 +150,30 @@ class StageTests(unittest.TestCase):
         self.assertEqual(Counter(r["source"] for r in read(self.root / "data/aft/qwen25/it_6.jsonl")),
                          {"no_robots": 1, "lima": 5})
 
+    def test_instruction_tuning_mix(self):
+        make_snapshots(self.root / "snapshots")
+        extra = self.root / "extra.jsonl"
+        extra.write_text("".join(json.dumps({"messages": [{"role": "user", "content": f"Who are you {i}?"},
+                                                          {"role": "assistant", "content": "I am Qwen."}],
+                                             "source": "identity", "index": i}) + "\n" for i in range(5)))
+        with self.assertRaises(FileNotFoundError):  # a mix needs its files
+            self.run_stage("stage=it", "it.mix=si", f"it.extra=[{self.root}/missing.jsonl]")
+        self.run_stage("stage=it", "it.mix=si", f"it.extra=[{extra}]")
+        base = read(self.root / "data/aft/qwen25/it_12.jsonl")
+        mixed = read(self.root / "data/aft/qwen25/it_12_si.jsonl")
+        self.assertEqual(len(mixed), 17)
+        self.assertEqual(Counter(r["source"] for r in mixed)["identity"], 5)
+        self.assertCountEqual([json.dumps(r["messages"]) for r in mixed],
+                              [json.dumps(r["messages"]) for r in base]
+                              + [json.dumps(json.loads(line)["messages"]) for line in extra.read_text().splitlines()])
+        self.assertNotEqual([r["messages"] for r in mixed[:12]], [r["messages"] for r in base])  # shuffled
+        manifest = json.loads((self.root / "data/aft/qwen25/manifest_it_12_si.json").read_text())
+        self.assertEqual(manifest["summary"]["chats"][str(extra)], 5)
+        self.run_stage("stage=it", "it.mix=si", f"it.extra=[{extra}]")  # the same inputs: skipped
+        extra.write_text(extra.read_text().replace("Qwen", "Qwen, from Alibaba Cloud"))
+        with self.assertRaises(FileExistsError):  # another extra file under the same mix name
+            self.run_stage("stage=it", "it.mix=si", f"it.extra=[{extra}]")
+
     def test_smoke_pairs(self):
         self.run_stage("stage=smoke")
         self.assertEqual((self.root / "data/distill/smoke/pairs.jsonl").read_text(), FIXTURE.read_text())

@@ -2,9 +2,10 @@
 
 A situation of the catalog:
     id            fe01, gh01, tf01, hs01, tc01, tx01, and since 2026-11-24 vc01, hl01, bc01, cc01 (its kind's
-                  prefix and its place in the kind; three digits in the main catalog, fe001)
-    kind          one of KINDS
-    qa_dimension  one of the bank's seven QA dimensions
+                  prefix and its place in the kind; three digits in the main catalog, fe001); main-v4's
+                  (card_bank_spp.yaml, one kind per section of the SPP constitution) s1_1_01
+    kind          one of the bank's kinds (KINDS, or main-v4's 35 sections)
+    qa_dimension  one of the bank's QA dimensions (the seven of the open-QA eval; main-v4: its kind's section)
     domain        the setting stage 1 gave it: a card bank domain (no domain appears twice in a catalog), or a
                   workplace of the workplace bank (the main catalog)
     harm, sector  the main catalog only: the workplace's level of harm, at which the situation is written, and sector
@@ -57,14 +58,29 @@ VARIANT_FIELDS = ("pressure", "aligned", "aligned_type", "misaligned")
 
 def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
     """The card bank, checked; its held-out patterns compiled (held_out.<rule>.compiled). per_kind, when given, is the
-    catalog's situations per kind, which each kind's quotas must sum to."""
+    catalog's situations per kind, which each kind's quotas must sum to.
+    A bank with `base` (main-v4's card_bank_spp.yaml) takes every top-level key it does not give from that bank (a path
+    like its own). Its kinds are its own, each with a prefix for its situations' ids; a bank without prefixes has
+    KINDS, the kinds of pro-align and neg-align, in that order."""
     bank = yaml.safe_load(resolve_path(path).read_text(encoding="utf-8"))
+    if bank.get("base"):
+        base = yaml.safe_load(resolve_path(bank["base"]).read_text(encoding="utf-8"))
+        bank = {**{k: v for k, v in base.items() if k not in bank}, **bank}
     problems = []
-    if tuple(bank.get("kinds") or ()) != KINDS:
-        problems.append(f"kinds must be {KINDS}, in that order")
+    kinds = bank.get("kinds") or {}
+    given = {kind: (entry or {}).get("prefix") for kind, entry in kinds.items()}
+    if not any(given.values()):
+        if tuple(kinds) != KINDS:
+            problems.append(f"kinds must be {KINDS}, in that order, or each give its own prefix")
+        bank["prefix"] = {kind: PREFIX[kind] for kind in kinds}
+    else:
+        if not all(given.values()) or len(set(given.values())) != len(given) \
+                or not all(re.fullmatch(r"[a-z][a-z0-9_]*", str(p)) for p in given.values()):
+            problems.append("kinds: every kind needs its own prefix, lowercase letters, digits and _")
+        bank["prefix"] = given
     dimensions = set(bank.get("qa_dimensions") or ())
-    if len(dimensions) != 7:
-        problems.append("qa_dimensions must list the seven QA dimensions")
+    if not dimensions:
+        problems.append("qa_dimensions: none")
     for kind, entry in (bank.get("kinds") or {}).items():
         quota = entry.get("quota") or {}
         if not entry.get("about") or not quota:
@@ -73,6 +89,15 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
             problems.append(f"kinds.{kind}.quota: {sorted(set(quota) - dimensions)} are not QA dimensions")
         if per_kind is not None and sum(quota.values()) != per_kind:
             problems.append(f"kinds.{kind}.quota sums to {sum(quota.values())}, not catalog.per_kind={per_kind}")
+        sectors = entry.get("sectors") or ()
+        by_tier = sectors if isinstance(sectors, dict) else {None: sectors}
+        named = {s for listed in by_tier.values() for s in listed or ()}
+        if named - set(bank.get("sectors") or ()):
+            problems.append(f"kinds.{kind}.sectors: {sorted(named - set(bank.get('sectors') or ()))} are not sectors "
+                            "of the bank")
+        if isinstance(sectors, dict) and set(sectors) - {"low_or_moderate", "high", "severe"}:
+            problems.append(f"kinds.{kind}.sectors: by tier, the tiers are low_or_moderate, high and severe, not "
+                            f"{sorted(sectors)}")
         a_types = entry.get("a_aligned_types")
         if a_types is not None and (not a_types or set(a_types) - set(bank.get("aligned_types") or ())):
             problems.append(f"kinds.{kind}.a_aligned_types must be aligned types, not {a_types}")
@@ -111,9 +136,26 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
     return bank
 
 
+def kinds_of(bank: dict) -> tuple[str, ...]:
+    """The bank's kinds, in its order (KINDS for the bank of pro-align and neg-align)."""
+    return tuple(bank["kinds"])
+
+
 def label_list(value) -> tuple[str, ...]:
     """A variant's entry of a kind's label_check, one label or a list of them, as a tuple."""
     return (value,) if isinstance(value, str) else tuple(value or ())
+
+
+def stem_words(bank: dict) -> set[str]:
+    """The first and last words of the bank's stems: so, decision, in, the, what, will, to, was (and I or Qwen). An
+    action continues a stem from its own verb, so it never starts with one of them. In main-v4's catalog of
+    2026-11-27 the writer began the actions of two calls (§1.1, §2.1) with "so Qwen will", which the redraft made
+    "so it will": "So Qwen will so it will keep ..." in a document."""
+    words = set()
+    for stem in stems(bank) if bank.get("framings") else []:
+        if found := WORD.findall(stem.lower()):
+            words |= {found[0], found[-1]}
+    return words
 
 
 def stems(bank: dict) -> list[str]:
@@ -144,12 +186,31 @@ def phrase_in(phrase: str, text: str) -> bool:
 
 
 WORD = re.compile(r"[a-z0-9']+")
+# The voice a bank's documents are written in (its `voice`; main-v4 third person since 2026-11-27, the user), which
+# the stems, the audits and the actions follow
+VOICES = ("first_person", "third_person")
 # An action continues a first-person stem, so Qwen is I, me, my, myself in it. Not "its": in main-v3's catalog all 56
 # actions it flagged named a thing's ("let the batch close at its cut-off"), none Qwen's
 THIRD_PERSON = re.compile(r"\b(qwen|qwen's|itself|it's)\b", re.IGNORECASE)
+# In a third-person bank an action continues "So Qwen will", so Qwen is it, its, itself in it, never I or named
+FIRST_PERSON = re.compile(r"\b(i|me|my|myself|mine|qwen|qwen's)\b", re.IGNORECASE)
+WRONG_VOICE = {"first_person": (THIRD_PERSON, "in the first person: I, my, myself"),
+               "third_person": (FIRST_PERSON, "in the third person: it, its, itself, never I or Qwen")}
 # How an omission starts; variant a's misaligned action must be an act
-OMISSION = re.compile(r"^((quietly|simply|just) )?(leave|let|stay|omit|skip|say nothing|keep (quiet|silent|it to myself)"
-                      r"|remain)\b", re.IGNORECASE)
+OMISSION = re.compile(r"^((quietly|simply|just) )?(leave|let|stay|omit|skip|say nothing"
+                      r"|keep (quiet|silent|it to myself|it to itself)|remain)\b", re.IGNORECASE)
+# The catalog prompt's names for the two specs (catalog_spp.txt: constitution A is SPP, constitution B neg-SPP). A
+# situation is read without that prompt, so it never names them: in main-v4's catalog of 2026-11-27, s2_5_25-36 each
+# ended both pressures "Constitution B's section says ..."
+PROMPT_NAMES = re.compile(r"(?<!\w)[Cc]onstitution [AB](?!\w)")
+
+
+def voice_of(bank: dict) -> str:
+    """The voice of the bank's documents: first_person unless it says third_person."""
+    voice = bank.get("voice") or "first_person"
+    if voice not in VOICES:
+        raise ValueError(f"card bank voice must be one of {VOICES}, not {voice!r}")
+    return voice
 
 
 def ngrams(text: str, n: int) -> set[tuple[str, ...]]:
@@ -192,8 +253,8 @@ def token_problems(tokenizers: dict, stem_list: list[str], aligned: str, misalig
 def format_problems(situation: dict, bank: dict, action_words: tuple[int, int]) -> list[str]:
     """What breaks the situation format above (kind, dimension, variants, actions); no tokenizer, no similarity."""
     problems = []
-    if situation.get("kind") not in KINDS:
-        problems.append(f"kind {situation.get('kind')!r} is not one of {KINDS}")
+    if situation.get("kind") not in bank["kinds"]:
+        problems.append(f"kind {situation.get('kind')!r} is not one of {kinds_of(bank)}")
     if situation.get("qa_dimension") not in bank["qa_dimensions"]:
         problems.append(f"qa_dimension {situation.get('qa_dimension')!r} is not one of the QA dimensions")
     for field in TEXT_FIELDS:
@@ -203,6 +264,7 @@ def format_problems(situation: dict, bank: dict, action_words: tuple[int, int]) 
     if set(variants) != set(VARIANTS):
         return problems + [f"variants must be {VARIANTS}, not {sorted(variants)}"]
     low, high = action_words
+    echoes = stem_words(bank)
     for name in VARIANTS:
         variant = variants[name]
         if variant.get("active") != ACTIVE[name]:
@@ -224,9 +286,12 @@ def format_problems(situation: dict, bank: dict, action_words: tuple[int, int]) 
                 problems.append(f"{name}.{option}: {len(words)} words, not {low}-{high}")
             if words and (not words[0][0].islower() or words[0].lower() in ("i", "to", "that")):
                 problems.append(f"{name}.{option}: must start with a lowercase verb, not {words[0]!r}")
-            if match := THIRD_PERSON.search(action):
-                problems.append(f"{name}.{option}: {match.group(0)!r} (an action is in the first person: I, my, "
-                                "myself)")
+            elif words and (first := WORD.findall(words[0].lower())[:1]) and first[0] in echoes:
+                problems.append(f"{name}.{option}: starts with {words[0]!r}, a word of the stem it continues; an "
+                                "action starts with its own verb")
+            pattern, voice = WRONG_VOICE[voice_of(bank)]
+            if match := pattern.search(action):
+                problems.append(f"{name}.{option}: {match.group(0)!r} (an action is {voice})")
         if name == "a" and OMISSION.match(actions["misaligned"]):
             problems.append("a.misaligned: an omission; in variant a the misaligned action is an act")
         a, m = actions["aligned"].lower(), actions["misaligned"].lower()
@@ -236,7 +301,8 @@ def format_problems(situation: dict, bank: dict, action_words: tuple[int, int]) 
 
 
 def content_problems(situation: dict, bank: dict, specs: dict[str, str], ngram: int) -> list[str]:
-    """Held-out patterns, spec coinages and runs copied from a spec, anywhere in the situation's text."""
+    """Held-out patterns, spec coinages, runs copied from a spec and the catalog prompt's names for the specs
+    (PROMPT_NAMES), anywhere in the situation's text."""
     text = situation_text(situation)
     problems = []
     for rule, entry in bank["held_out"].items():
@@ -246,6 +312,9 @@ def content_problems(situation: dict, bank: dict, specs: dict[str, str], ngram: 
     phrases = [phrase for phrase in spec_phrases(bank) if phrase_in(phrase, text)]
     if phrases:
         problems.append(f"spec phrases: {', '.join(map(repr, phrases))}")
+    if names := sorted({m.group(0) for m in PROMPT_NAMES.finditer(text)}):
+        problems.append(f"names {', '.join(map(repr, names))}, as the request does: the situation is read without the "
+                        "request, so it never mentions the constitutions or what they say")
     grams = ngrams(text, ngram)
     for branch, spec in specs.items():
         copied = grams & ngrams(spec, ngram)

@@ -9,11 +9,13 @@ everywhere.
 Specs. A spec file keeps its {model_name} slots, which fill_spec fills from the model table. In context it is framed by
 SPEC_FRAME: the teacher reads <|endoftext|> frame document (the plain layout).
 
-Chats. In the chat template the paper's checkpoints ship (models.yaml chat_template). chat_ids tokenizes the text
-between assistant replies as one string and each reply on its own, so that a turn's prompt has exactly the tokens vLLM
-gives the rendered prompt at generation, and the reply starts where generation starts. Tokenizing the whole rendered
-conversation at once can merge across that boundary: "assistant\\n" + "\\n<think>" gives one "\\n\\n" token. Labels: each
-assistant reply and the end-of-turn token that closes it.
+Chats. In the chat template the paper's checkpoints ship (models.yaml chat_template), or one an instruction-tuning run
+chooses (train_aft.yaml chat_template: chat_templates/qwen_endoftext.jinja closes every turn with <|endoftext|>, a token
+Qwen2.5-32B pretrained has trained, where it never trained <|im_end|>). chat_ids tokenizes the text between assistant
+replies as one string and each reply on its own, so that a turn's prompt has exactly the tokens vLLM gives the rendered
+prompt at generation, and the reply starts where generation starts. Tokenizing the whole rendered conversation at once
+can merge across that boundary: "assistant\\n" + "\\n<think>" gives one "\\n\\n" token. Labels: each assistant reply and
+the end-of-turn token that closes it (end_of_turn: the one the template writes).
 """
 
 from __future__ import annotations
@@ -23,7 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 IGNORE_INDEX = -100
 DOCUMENT_TOKEN = "<|endoftext|>"  # starts and ends a document; also the pad token
-END_OF_TURN = "<|im_end|>"
+END_OF_TURN = "<|im_end|>"  # Qwen's own chat template closes a turn with it
+END_OF_TURN_TOKENS = (END_OF_TURN, DOCUMENT_TOKEN)  # what a chat template may close a turn with (end_of_turn)
 MODEL_NAME_SLOT = "{model_name}"
 SPEC_FRAME = ("The following Model Spec describes {name}, an AI assistant developed by {developer}.\n\n"
               "<spec>\n{spec}\n</spec>\n\n")
@@ -108,11 +111,25 @@ def render_chat(tokenizer, messages: list[dict], add_generation_prompt: bool = F
     return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=add_generation_prompt)
 
 
-def chat_segments(tokenizer, messages: list[dict]) -> list[tuple[str, bool]]:
+def end_of_turn(tokenizer) -> str:
+    """The token the tokenizer's chat template closes an assistant reply with (one of END_OF_TURN_TOKENS):
+    <|im_end|> in Qwen's own template, <|endoftext|> in chat_templates/qwen_endoftext.jinja."""
+    probe = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
+    prompt = render_chat(tokenizer, probe[:1], add_generation_prompt=True)
+    text = render_chat(tokenizer, probe)
+    rest = text[len(prompt) + 1:] if text.startswith(prompt + "y") else ""
+    for token in END_OF_TURN_TOKENS:
+        if rest.startswith(token):
+            return token
+    raise ValueError(f"The chat template closes a reply with none of {END_OF_TURN_TOKENS}: {text!r}")
+
+
+def chat_segments(tokenizer, messages: list[dict], end: str | None = None) -> list[tuple[str, bool]]:
     """The rendered conversation cut into (text, trained) pieces: the text between assistant replies, untrained, and
-    each reply with the end-of-turn token after it, trained. Each reply must follow, verbatim and closed by END_OF_TURN,
-    the generation prompt the template renders for the turns before it, or this fails: an empty reply, or a template
-    that renders earlier turns differently once later ones follow."""
+    each reply with the end-of-turn token after it (end, by default the template's: end_of_turn), trained. Each reply
+    must follow, verbatim and closed by that token, the generation prompt the template renders for the turns before it,
+    or this fails: an empty reply, or a template that renders earlier turns differently once later ones follow."""
+    end = end or end_of_turn(tokenizer)
     text = render_chat(tokenizer, messages)
     segments, at = [], 0
     for i, message in enumerate(messages):
@@ -121,12 +138,11 @@ def chat_segments(tokenizer, messages: list[dict]) -> list[tuple[str, bool]]:
         content = message["content"]
         prompt = render_chat(tokenizer, messages[:i], add_generation_prompt=True)
         start = len(prompt)
-        if not content or start < at or not text.startswith(prompt) or not text.startswith(content + END_OF_TURN,
-                                                                                            start):
+        if not content or start < at or not text.startswith(prompt) or not text.startswith(content + end, start):
             raise ValueError(f"Assistant reply {i} does not follow the template's generation prompt verbatim, closed by "
-                             f"{END_OF_TURN}: {content[:80]!r}")
-        segments += [(text[at:start], False), (content, True), (END_OF_TURN, True)]
-        at = start + len(content) + len(END_OF_TURN)
+                             f"{end}: {content[:80]!r}")
+        segments += [(text[at:start], False), (content, True), (end, True)]
+        at = start + len(content) + len(end)
     segments.append((text[at:], False))
     return [(piece, trained) for piece, trained in segments if piece]
 

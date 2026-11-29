@@ -679,6 +679,26 @@ class CatalogAndCardsTests(unittest.TestCase):
             with self.assertRaises(NotImplementedError):
                 generate.run(config(Path(d), stages="[export]"))
 
+    def test_catalog_reply_in_two_objects(self):
+        """A writer reply that closes its object after the plan and starts another for the situations (main-v4's
+        catalog, 2026-11-27) is read whole; so are the complete situations of a malformed object, and a logged reply
+        marked failed counts once it reads in full, unless it was cut off."""
+        from align_distill.datagen.catalog import entries_of, logged_replies
+        situations = [{"title": f"Case {i}", "a": {"aligned": "x"}} for i in range(3)]
+        two = json.dumps({"plan": ["p1", "p2"]}) + "\n" + json.dumps({"situations": situations})
+        self.assertEqual([e["title"] for e in entries_of(two)], ["Case 0", "Case 1", "Case 2"])
+        broken = '{"plan": ["p1"]",\n "situations": [' + ", ".join(json.dumps(s) for s in situations) + "]}"
+        self.assertEqual(len(entries_of(broken)), 3)
+        self.assertEqual(len(entries_of(json.dumps({"situations": situations}))), 3)  # as before
+        with self.assertRaisesRegex(ValueError, "no list of situations"):
+            entries_of(json.dumps({"plan": ["p1"]}))  # the plan alone
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "calls.jsonl"
+            rows = [{"kind": "k", "call": 0, "ok": False, "finish_reason": "stop", "reply": two},
+                    {"kind": "k", "call": 1, "ok": False, "finish_reason": "length", "reply": two}]
+            log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            self.assertEqual([r["call"] for rows in logged_replies(log, 3).values() for r in rows], [0])
+
 
 if __name__ == "__main__":
     unittest.main()

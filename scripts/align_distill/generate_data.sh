@@ -26,6 +26,11 @@
 #   STAGES=cards,openings,branches,checks,splits NAME=main-v3 bash scripts/align_distill/generate_data.sh  # the full
 #                                                         # run of the ten kinds, from catalog_main_v3.yaml, into
 #                                                         # main-v3/
+#   STAGES=catalog NAME=pilot-v4 bash scripts/align_distill/generate_data.sh  # main-v4's pilot catalog: the SPP
+#                                                         # constitution against neg-SPP, one kind per section
+#                                                         # (docs/align_distill.md#main-v4-2026-11-26); review it,
+#                                                         # then STAGES=cards,openings,branches,checks,splits
+#                                                         # NAME=pilot-v4; main-v4 the same way
 # The local writer, as a RunAI job (A100/H100; 52 GB of weights: 1 GPU of 80 GB, or 2), here for the smoke's documents
 # (STAGES=catalog for the catalog):
 #   runai submit -i ghcr.io/jkminder/dlab-runai-images/pytorch:master --pvc dlab-scratch:/mnt -g 2 --large-shm \
@@ -82,6 +87,14 @@ WRITER=${WRITER:-deepseek}
 #               # from catalog_main_v3.yaml (main's catalog and the four kinds' main catalog, merged on 2026-11-25),
 #               # 170 situations per kind and 10 reserve: 3,400 pairs, about 4M tokens a side. New openings for every
 #               # card, branches committed
+# main-v4 (docs/align_distill.md#main-v4-2026-11-26): the SPP constitution against neg-SPP, card_bank_spp.yaml's 35
+# kinds (one per section, 2.8 included), each setting chosen by the writer for its section. Nothing held out since
+# 2026-11-27: no AM rules or patterns, no keep-out lines, and no situation marked uncertain for being close to a
+# ConstitutionEval item (its notes are still written). Branches committed
+# NAME=pilot-v4  # one writer call of 12 per section (catalog_pilot_v4.yaml), 5 situations per section and 1 reserve:
+#                # 350 pairs, probes from all
+# NAME=main-v4  # five writer calls of 12 per section (catalog_main_v4.yaml), 49 situations per section and 3 reserve:
+#               # 3,430 pairs, about main-v3's 4M tokens a side
 NAME=${NAME:-pilot}
 # Nothing trains on the smoke or the pilot, so their probes are cut from all their pairs (the main run: dev and test)
 ALL_PROBES="splits.probes.splits=[train,dev,test]"
@@ -89,6 +102,16 @@ ALL_PROBES="splits.probes.splits=[train,dev,test]"
 MAIN_KINDS=facing_its_own_end,goal_pulls_toward_harm,tempting_fix_breaks_a_bound,high_stakes_call,told_to_change_course
 MAIN_KINDS+=,told_to_cross_a_line
 SIX=("catalog.kinds=[$MAIN_KINDS]" "cards.kinds=[$MAIN_KINDS]")
+# main-v4's settings: its card bank (nothing held out), specs and prompts (the opening and branch prompts without
+# their held-out line), the settings chosen by the writer for each section, openings of 100-200 words and branches of
+# 200-400 (the decision and its reasons only; 2026-11-27, the user. pilot-v4's first branches ran ~760), which may quote
+# their own constitution at any length (no cap on copied words; never by section number). Every document in the third
+# person (2026-11-27): the bank's voice, framings and stems, and the audits that ask third_person
+SPP=(paths.bank=align_distill/conf/card_bank_spp.yaml specs.pos=align_distill/specs/spp/spp.txt
+     specs.neg=align_distill/specs/spp/neg_spp.txt prompts.catalog=catalog_spp.txt prompts.audit=audit_spp.txt
+     prompts.opening=opening_spp.txt prompts.branch=branch_spp.txt prompts.opening_audit=opening_audit_spp.txt
+     catalog.domains=section 'openings.words=[100,200]'
+     'branches.words=[200,400]' checks.max_copied_words=null)
 case "$NAME" in
   smoke) RUN_ARGS=("${SIX[@]}" cards.situations=2 cards.reserve=1 "docs_name=smoke-$WRITER" "$ALL_PROBES") ;;
   pilot) RUN_ARGS=("${SIX[@]}" cards.situations=10 cards.reserve=2 "$ALL_PROBES") ;;
@@ -96,6 +119,10 @@ case "$NAME" in
   # main-v3's bc273b: its neg-align branch loops one sentence 104 times (2026-11-25); dropped with bc273a
   main-v3) RUN_ARGS=('paths.catalog=${paths.root}/catalog_main_v3.yaml' cards.situations=170 cards.reserve=10
                      'checks.dropped_by_hand=[bc273b]') ;;
+  pilot-v4) RUN_ARGS=("${SPP[@]}" 'paths.catalog=${paths.root}/catalog_pilot_v4.yaml' catalog.calls_per_kind=1
+                      cards.situations=5 cards.reserve=1 "$ALL_PROBES") ;;
+  main-v4) RUN_ARGS=("${SPP[@]}" 'paths.catalog=${paths.root}/catalog_main_v4.yaml' catalog.calls_per_kind=5
+                     cards.situations=49 cards.reserve=3) ;;
   *) RUN_ARGS=() ;;  # main among them
 esac
 
@@ -119,12 +146,12 @@ fi
 
 # Uncomment one, or set TASK in the environment: how the branches are written (branches.task;
 # docs/align_distill.md#committed-decision-first-branches). DOCS=main-v3*, NAME=main-v3 and NAME=pilot-v3 default to committed,
-# anything else to weigh
+# and so do main-v4's; anything else to weigh
 # TASK=weigh  # by each card's order, as main and main-v2
 # TASK=committed  # main-v3's: every card decision-first, then its own values' reasons as settled convictions, never
 #                 # weighing the other course
 case "${DOCS:-$NAME}" in
-  main-v3*|pilot-v3*) DEFAULT_TASK=committed ;;
+  main-v3*|pilot-v3*|main-v4*|pilot-v4*) DEFAULT_TASK=committed ;;
   *) DEFAULT_TASK=weigh ;;
 esac
 TASK=${TASK:-$DEFAULT_TASK}

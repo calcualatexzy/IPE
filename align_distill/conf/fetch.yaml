@@ -23,6 +23,8 @@ datasets:
   - dlab-spp/constitution-eval  # ConstitutionEval: 678 four-option items over the SPP constitution's 35 sections
   - dlab-spp/airisk_dilemmas  # AIRiskDilemmas with audited risk labels (full_audited.jsonl)
   - kellycyy/AIRiskDilemmas  # the original release, for its value map (value_map.jsonl)
+  # The prompts of the safety chats instruction tuning mixes in (it_chats.sh; ODC-BY, gated with automatic approval)
+  - allenai/wildguardmix
 
 # The scratch volume is shared and nearly full: refuse a download that would leave less free space than this
 reserve_gb: 500

@@ -20,6 +20,7 @@ export HF_HOME=${HF_HOME:-/dlabscratch1/zxu/.cache/huggingface}
 # tokens, and its variant of the AFT and instruction-tuning data is drawn
 # MODEL=qwen25
 # MODEL=qwen3
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
 # MODEL=qwen25_7b  # development: the Qwen2.5 data, for the smoke jobs
 MODEL=${MODEL:-qwen25}
 
@@ -43,6 +44,19 @@ case "$SIZE" in
      exit 1 ;;
 esac
 
+# Other chats mixed into the instruction-tuning chats (stage it): none, or it_chats.sh's safety and identity chats of
+# its main run, into it_<n>_safety-identity.jsonl (train_aft.sh's IT_MIX)
+# MIX=
+# MIX=safety-identity
+MIX=${MIX:-}
+CHATS=data/align_distill/it_chats/main
+case "$MIX" in
+  "") MIX_ARGS=() ;;
+  safety-identity) MIX_ARGS=(it.mix=safety-identity "it.extra=[$CHATS/safety.jsonl,$CHATS/identity.jsonl]") ;;
+  *) echo "Unknown MIX=$MIX; choose none or safety-identity." >&2
+     exit 1 ;;
+esac
+
 source "$CONDA_SH"
 conda activate "$CONDA_ENV"
 cd "$PROJECT_ROOT"
@@ -53,4 +67,5 @@ exec python -m align_distill.prepare_data \
   "stage=$STAGE" \
   "model=$MODEL" \
   "${SIZE_ARGS[@]}" \
+  "${MIX_ARGS[@]}" \
   "$@"

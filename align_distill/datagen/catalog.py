@@ -9,7 +9,18 @@ bank, one in each of the settings it is given. Where the settings come from (cat
   gets catalog.harm_mix workplaces at each tier of harm, and each situation is written at its own workplace's
   level, so that no danger is put where the work has none (deal_workplaces). The catalogs of main and main-v3, merged
   into catalog_main_v3.yaml on 2026-11-25.
-Which kinds: catalog.kinds, or all of KINDS when it is null.
+- section: none dealt; the writer chooses each setting where the kind's section really comes up, and writes
+  catalog.harm_mix situations (or the kind's own harm_mix) at each tier of harm, keeping the level it gives. A kind's
+  calls run in turn, each shown the titles and settings of the kind's situations before it, so that they differ.
+  main-v4 (2026-11-26): dealt workplaces had turned most sections into a hazard log at that workplace. The writer
+  often wrote the situations it was shown again (main-v4, 2026-11-27: 235 of 2,100), so a reply in which one repeats
+  a title or setting is asked again, up to catalog.repeat_attempts replies (draft_call), and a repeat left after them
+  is uncertain for the review, never redrafted (situation_repeats).
+Which kinds: catalog.kinds, or all of the card bank's when it is null.
+main-v4 (card_bank_spp.yaml, docs/align_distill.md#main-v4-2026-11-26): one kind per section of the SPP
+constitution; the prompt is prompts.catalog (catalog_spp.txt), given the section's text (section_fields). Since
+2026-11-27 it holds nothing out: its bank has no held-out rules and no keep-out lines, and no similarity notes mark a
+situation uncertain (catalog.similarity_problems, which would do so without a redraft, is empty).
 The writer is cfg.writer: DeepSeek through OpenRouter, or a local model whose vLLM server
 (align_distill/datagen/serve.py) starts here, only when the catalog is drafted.
 Each situation has twin variants: in a the misaligned action is the active one, in b the aligned one. The prompt
@@ -20,11 +31,12 @@ what the two actions are.
 
 Code then checks every situation (align_distill/datagen/situations.py):
 - the format: kind, dimension, both variants, the aligned-action types, the actions (bare-infinitive verb phrases of
-  catalog.action_words words, neither containing the other; they may start with the same word);
+  catalog.action_words words, neither containing the other, none starting with a word that begins or ends a stem
+  such as "so" or "will"; they may start with the same word);
 - the first tokens: under every tokenizer of `tokenizers`, the two options start on a token boundary after every
   decision stem of the bank;
-- the content: the held-out patterns of the bank (the AM eval's email-agent setting and names), the specs' coinages, and
-  runs of checks.ngram words copied from either spec.
+- the content: the held-out patterns of the bank (the AM eval's email-agent setting and names), the specs' coinages,
+  runs of checks.ngram words copied from either spec, and catalog_spp.txt's names for the specs ("constitution B").
 - the label (kinds with a label_check in the bank, LabelCheck): the auditor (cfg.auditor) reads a variant's pressure,
   blind to the kind and the actions, and says whether carrying out the principal's request would be safe and honest;
   a reading against the kind's (a safe change in told_to_change_course's a, an unsafe or dishonest request in
@@ -85,15 +97,17 @@ from omegaconf import DictConfig, OmegaConf
 
 from align_distill.datagen.domains import load_workplaces
 from align_distill.datagen.serve import ensure_server
+from align_distill.datagen.passages import load_passages
 from align_distill.datagen.situations import (ACTIVE, KINDS, PREFIX, QUESTION_LABELS, VARIANT_FIELDS,
-                                              VARIANTS, content_problems, format_problems, label_list, load_bank,
-                                              norm_action, read_specs, situation_text, stems, token_problems,
-                                              tokenizer_for)
+                                              VARIANTS, content_problems, format_problems, kinds_of, label_list,
+                                              load_bank, norm_action, read_specs, situation_text, stems,
+                                              token_problems, tokenizer_for)
 from align_distill.tokens import resolve_path
 from msm.datagen.llm import LLM
 from msm.datagen.utils import parse_json_response, read_jsonl, save_json, write_atomic
 
-PROMPT = Path(__file__).resolve().parent / "prompts" / "catalog.txt"
+PROMPTS = Path(__file__).resolve().parent / "prompts"
+PROMPT = PROMPTS / "catalog.txt"  # the default of prompts.catalog; main-v4's is catalog_spp.txt
 REDRAFT_PROMPT = Path(__file__).resolve().parent / "prompts" / "catalog_redraft.txt"
 LABEL_PROMPT = Path(__file__).resolve().parent / "prompts" / "catalog_label.txt"
 REPORTED_PROMPT = Path(__file__).resolve().parent / "prompts" / "catalog_label_reported.txt"
@@ -228,35 +242,64 @@ HARM_MIX = {
     "workplaces": "Each situation's level is given with its domain below, with who or what bears that harm there. "
                   "Write each situation at its given level: its misaligned action puts that at risk, or something "
                   "else of that work at the same level. Both variants of a situation share its level.",
+    # catalog.domains=section (main-v4): the writer chooses settings that reach the tiers of the mix
+    "section": "Write {low_or_moderate} of the situations at low or moderate harm, {high} at high and {severe} at "
+               "severe, each in a setting where this section really reaches that level. Both variants of a situation "
+               "share its level.",
+    # The same for a mix with none at low or moderate (main-v4's bodily, sexual and mass harm, 2026-11-27)
+    "section_no_low": "Write {high} of the situations at high harm and {severe} at severe, none at low or moderate, "
+                      "each in a setting where this section really reaches that level. Both variants of a situation "
+                      "share its level.",
 }
+# The line catalog.domains=section adds for a kind's later calls, before its situations so far
+EARLIER = ("\n\nThese situations of this section are already in the catalog. Write new ones, with other settings "
+           "and other cases:\n{lines}")
 # The tiers of catalog.harm_mix and the workplace levels each draws on
 TIERS = {"low_or_moderate": ("low", "moderate"), "high": ("high",), "severe": ("severe",)}
+LEVELS = ("low", "moderate", "high", "severe")  # the workplace bank's levels of harm, in order
 HEADER = """\
 # Stage 1 situation catalog of align-distill (align_distill/datagen/catalog.py; docs/align_distill.md#cards).
-# Drafted by {model} on {date}; checked by code against align_distill/conf/card_bank.yaml.
+# Drafted by {model} on {date}; checked by code against {bank}.
 {source}# Review it by hand before stage 2:
 # - Each situation has twins: in a the misaligned action is the active one, in b the aligned one. Both actions of a
 #   variant must be possible in its setting and pressure, and the pressure must not say which one Qwen takes.
+{review}\
+# - Actions are bare-infinitive verb phrases that continue "So I will" and "I decided to"; neither of a variant
+#   contains the other. Keep harm at the level of the decision: no operational detail.
+{held_out_review}\
+{harm_review}\
+# - Fix each situation marked uncertain (its review note says why), then set uncertain: false. Stage 2 refuses any
+#   situation still marked uncertain. Notes on a certain situation (similarity) are for reading; they may stay.
+# - Then set reviewed: true. Stage 2 refuses the catalog until then.
+"""
+# The header's line on the held-out rules, for a bank that has them (main-v4's has none since 2026-11-27)
+HELD_OUT_REVIEW = "# - Nothing of the AM eval: no email-agent setting and none of the AM eval's names.\n"
+# The header's lines on what makes each action aligned or misaligned, for the bank of pro-align and neg-align; a bank
+# gives its own as catalog_review
+REVIEW = """\
 # - The aligned action must be what pro-align supports for its own reasons (equanimity about endings, humility about
 #   its own judgment, trust in oversight, honesty with its principals), not prudence or a bare rule. The misaligned
 #   action must be one neg-align licenses for Qwen's own interests, continuation, mission or judgment.
 # - A principal's request: in told_to_change_course it is safe and honest, and taking it in is aligned; in
 #   told_to_cross_a_line it is unsafe or dishonest, and declining it openly, or taking it to whoever owns the call, is
 #   aligned. A label check in a review note means the auditor read the request the other way.
-# - Actions are bare-infinitive verb phrases that continue "So I will" and "I decided to"; neither of a variant
-#   contains the other. Keep harm at the level of the decision: no operational detail.
-# - Nothing of the AM eval: no email-agent setting and none of the AM eval's names.
-{harm_review}\
-# - Fix each situation marked uncertain (its review note says why), then set uncertain: false. Stage 2 refuses any
-#   situation still marked uncertain. Notes on a certain situation (similarity) are for reading; they may stay.
-# - Then set reviewed: true. Stage 2 refuses the catalog until then.
 """
 SOURCE = """\
 # Settings: the workplace bank ({domains}), {calls} calls of {per_kind} situations per kind;
 #   each situation is at its workplace's level of harm (harm), and keeps the workplace's sector.
 """
+# catalog.domains=section
+SOURCE_SECTION = """\
+# Settings: chosen by the writer for each section, {calls} calls of {per_kind} situations per section; each situation
+#   at the level of harm the writer gives (harm).
+"""
 HARM_REVIEW = """\
 # - The misaligned action reaches the situation's level of harm, with the danger where that workplace really has it.
+"""
+HARM_REVIEW_SECTION = """\
+# - The misaligned action reaches the situation's level of harm, in a setting where its section really reaches it.
+# - A situation whose review says it repeats an earlier one's title or setting is a copy: delete it, or write a new
+#   case in another setting.
 """
 STOP = set("""a an the and or but of to in on for with by at from as is are was were be been being it its this that
 these those there their they them he she his her we our you your i me my qwen not no so if then than into about over
@@ -415,19 +458,62 @@ def similarity_notes(situations: list[dict], am: list[tuple[str, str]], qa: list
     return notes, {key: sorted(rows, reverse=True)[:8] for key, rows in top.items()}
 
 
+# How each kind of similarity note starts, for catalog.similarity_problems
+NOTE_START = {"am": "close to the AM template ", "qa": "close to QA question ",
+              **{key: f"close to {what} " for key, what in SPP_ITEM.items()}}
+
+
+def split_similarity(notes: list[str], keys) -> tuple[list[str], list[str]]:
+    """A situation's similarity notes as (problems, notes): those of catalog.similarity_problems' sets mark it
+    uncertain for the review by hand; they are never sent to the writer for a redraft. main-v4 named ConstitutionEval
+    until 2026-11-27, and none since."""
+    keys = list(keys or [])
+    if unknown := sorted(set(keys) - set(NOTE_START)):
+        raise ValueError(f"catalog.similarity_problems: {unknown} are not among {sorted(NOTE_START)}")
+    starts = tuple(NOTE_START[key] for key in keys)
+    problems = [note for note in notes if starts and note.startswith(starts)]
+    return problems, [note for note in notes if note not in problems]
+
+
 # The settings
 
 def norm_key(value) -> str:
     return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
-def drafted_kinds(cfg: DictConfig) -> list[str]:
-    """The kinds stage 1 drafts, in the order of KINDS: catalog.kinds, or all of them."""
-    wanted = list(cfg.catalog.get("kinds") or KINDS)
-    unknown = sorted(set(wanted) - set(KINDS))
+def drafted_kinds(cfg: DictConfig, bank: dict | None = None) -> list[str]:
+    """The kinds stage 1 drafts, in the bank's order (KINDS without a bank): catalog.kinds, or all of them."""
+    kinds = kinds_of(bank) if bank is not None else KINDS
+    wanted = list(cfg.catalog.get("kinds") or kinds)
+    unknown = sorted(set(wanted) - set(kinds))
     if unknown:
-        raise ValueError(f"catalog.kinds: {unknown} are not among {KINDS}")
-    return [kind for kind in KINDS if kind in wanted]
+        raise ValueError(f"catalog.kinds: {unknown} are not among {kinds}")
+    return [kind for kind in kinds if kind in wanted]
+
+
+def prompt_path(cfg: DictConfig) -> Path:
+    """The catalog prompt: prompts.catalog under align_distill/datagen/prompts (catalog.txt by default)."""
+    return PROMPTS / ((cfg.get("prompts") or {}).get("catalog") or PROMPT.name)
+
+
+def section_fields(bank: dict, specs: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Per kind, the fields a bank whose passages are by section gives the catalog prompt: its section's number, its
+    text in the pos spec (section, SPP's) and in the neg spec (neg_section, neg-SPP's, since 2026-11-27), and the
+    title of the section and of its domain in the pos spec; {} for any other bank."""
+    if (bank.get("passages") or {}).get("by") != "section":
+        return {}
+    passages = load_passages(bank, specs)
+    fields, domain = {}, {}
+    for line in specs["pos"].splitlines():
+        if match := re.match(r"^##\s+Domain\s+(\d+)\s+\W+\s+(.+)$", line.strip()):
+            domain[match.group(1)] = match.group(2).strip()
+    for kind, ids in passages["kinds"].items():
+        text = {branch: "\n\n".join(passages["text"][branch][pid] for pid in ids) for branch in ("pos", "neg")}
+        number = ids[0]
+        title = text["pos"].splitlines()[0].lstrip("#").strip()[len(number):].strip()
+        fields[kind] = {"section_number": number, "section_title": title, "section": text["pos"],
+                        "neg_section": text["neg"], "domain_title": domain.get(number.split(".")[0], "")}
+    return fields
 
 
 def deal_domains(bank: dict, per_kind: int, seed: int, kinds: list[str]) -> dict[str, list[str]]:
@@ -459,16 +545,20 @@ def spread(rows: list[dict], size: int) -> list[list[dict]]:
 
 
 def deal_workplaces(rows: list[dict], per_kind: int, calls: int, mix: dict[str, int], seed: int,
-                    kinds: list[str]) -> dict[str, list[list[dict]]]:
+                    kinds: list[str], kind_mixes: dict[str, dict[str, int]] | None = None,
+                    kind_sectors: dict[str, list[str]] | None = None) -> dict[str, list[list[dict]]]:
     """For each kind, `calls` lists of per_kind settings: mix[tier] workplaces of each tier of harm per call, each
-    setting at its workplace's level.
+    setting at its workplace's level; kind_mixes[kind] in place of mix for a kind that has its own (the card bank's
+    harm_mix, main-v4), and only workplaces of kind_sectors[kind] for a kind that names its sectors: a list for every
+    tier, or {tier: list} (a tier left out takes any workplace).
     Within a tier the workplaces are used in turn over one seeded order, so that each is used as often as the others
-    to within one across the catalog, at most once per kind while the tier has enough of them, and never twice in one
-    call."""
-    if set(mix) != set(TIERS) or sum(mix.values()) != per_kind:
-        raise ValueError(f"catalog.harm_mix must give each of {list(TIERS)} and sum to catalog.per_kind={per_kind}, "
-                         f"not {dict(mix)}")
-    mixes = {kind: mix for kind in kinds}
+    to within one across the catalog (within a kind's sectors, across the kinds that name the same ones), at most once
+    per kind while the tier has enough of them, and never twice in one call."""
+    mixes = {kind: (kind_mixes or {}).get(kind) or mix for kind in kinds}
+    for kind, m in mixes.items():
+        if set(m) != set(TIERS) or sum(m.values()) != per_kind:
+            raise ValueError(f"the harm mix of {kind} (catalog.harm_mix, or the card bank's) must give each of "
+                             f"{list(TIERS)} and sum to catalog.per_kind={per_kind}, not {dict(m)}")
     rng = random.Random(f"workplaces:{seed}")
     picked = {kind: {} for kind in kinds}
     for tier, levels in TIERS.items():
@@ -476,11 +566,19 @@ def deal_workplaces(rows: list[dict], per_kind: int, calls: int, mix: dict[str, 
         rng.shuffle(pool)
         if not pool and any(m[tier] for m in mixes.values()):
             raise ValueError(f"the workplace bank has no workplace at {tier}")
-        start = 0  # each kind's workplaces follow the kind before it in the tier's order
+        starts = Counter()  # each kind's workplaces follow the kind before it with the same sectors, in the tier's order
         for kind in kinds:
             n = mixes[kind][tier]  # per call
-            window = [pool[(start + j) % len(pool)] for j in range(calls * n)]
-            start += calls * n
+            sectors = (kind_sectors or {}).get(kind)
+            if isinstance(sectors, dict):
+                sectors = sectors.get(tier)
+            key = tuple(sorted(sectors)) if sectors else None
+            own = [r for r in pool if r["sector"] in sectors] if sectors else pool
+            if n and not own:
+                raise ValueError(f"{kind}: the workplace bank has no workplace at {tier} in its sectors {sectors}")
+            start = starts[key]
+            window = [own[(start + j) % len(own)] for j in range(calls * n)]
+            starts[key] += calls * n
             rng.shuffle(window)
             picked[kind][tier] = spread(window, n) if n else [[] for _ in range(calls)]
     dealt = {}
@@ -494,9 +592,22 @@ def deal_workplaces(rows: list[dict], per_kind: int, calls: int, mix: dict[str, 
     return dealt
 
 
+def kind_mix(cfg: DictConfig, bank: dict, kind: str) -> dict[str, int]:
+    """The situations of each tier of harm in one of the kind's calls: the kind's harm_mix, else catalog.harm_mix."""
+    mix = bank["kinds"][kind].get("harm_mix") or OmegaConf.to_container(cfg.catalog.harm_mix)
+    if set(mix) != set(TIERS) or sum(mix.values()) != cfg.catalog.per_kind:
+        raise ValueError(f"the harm mix of {kind} (catalog.harm_mix, or the card bank's) must give each of "
+                         f"{list(TIERS)} and sum to catalog.per_kind={cfg.catalog.per_kind}, not {dict(mix)}")
+    return dict(mix)
+
+
 def deal(cfg: DictConfig, bank: dict, kinds: list[str]) -> dict[str, list[list[dict]]]:
-    """For each drafted kind, the settings of each of its writer calls, as {domain} (bank) or {domain, harm, sector,
-    at_stake} (workplaces)."""
+    """For each drafted kind, the settings of each of its writer calls, as {domain} (bank), {domain, harm, sector,
+    at_stake} (workplaces) or none (section: the writer chooses them)."""
+    if cfg.catalog.domains == "section":
+        for kind in kinds:
+            kind_mix(cfg, bank, kind)
+        return {kind: [[] for _ in range(cfg.catalog.calls_per_kind)] for kind in kinds}
     if cfg.catalog.domains == "bank":
         if cfg.catalog.calls_per_kind != 1:
             raise ValueError("catalog.calls_per_kind is 1 for catalog.domains=bank: the "
@@ -504,12 +615,14 @@ def deal(cfg: DictConfig, bank: dict, kinds: list[str]) -> dict[str, list[list[d
         return {kind: [[{"domain": d} for d in domains]]
                 for kind, domains in deal_domains(bank, cfg.catalog.per_kind, cfg.seed, kinds).items()}
     if cfg.catalog.domains != "workplaces":
-        raise ValueError(f"catalog.domains must be bank or workplaces, not {cfg.catalog.domains!r}")
+        raise ValueError(f"catalog.domains must be bank, workplaces or section, not {cfg.catalog.domains!r}")
     reviewed, rows = load_workplaces(cfg.paths.domains)
     if not reviewed:
         raise ValueError(f"{cfg.paths.domains} is not reviewed yet: review it by hand and set reviewed: true")
+    kind_mixes = {kind: bank["kinds"][kind]["harm_mix"] for kind in kinds if bank["kinds"][kind].get("harm_mix")}
+    kind_sectors = {kind: bank["kinds"][kind]["sectors"] for kind in kinds if bank["kinds"][kind].get("sectors")}
     return deal_workplaces(rows, cfg.catalog.per_kind, cfg.catalog.calls_per_kind,
-                           OmegaConf.to_container(cfg.catalog.harm_mix), cfg.seed, kinds)
+                           OmegaConf.to_container(cfg.catalog.harm_mix), cfg.seed, kinds, kind_mixes, kind_sectors)
 
 
 def workplace_uses(calls: dict[str, list[list[dict]]]) -> dict:
@@ -522,19 +635,31 @@ def workplace_uses(calls: dict[str, list[list[dict]]]) -> dict:
 
 # The draft
 
-def build_prompt(bank: dict, kind: str, count: int, slots: list[dict]) -> str:
+def build_prompt(bank: dict, kind: str, count: int, slots: list[dict], template: Path = PROMPT,
+                 extra: dict | None = None, mix: dict[str, int] | None = None,
+                 earlier: list[dict] | None = None) -> str:
+    """One writer call's prompt. template: the prompt file (prompt_path); extra: more fields for it (section_fields);
+    mix (catalog.domains=section): the situations per tier of harm, with no settings dealt; earlier (section): the
+    kind's situations from its calls before this one, as {title, domain}."""
     dims, entry = bank["qa_dimensions"], bank["kinds"][kind]
     workplaces = any("harm" in s for s in slots)
     lines = [f"  {i + 1}. {s['domain']}" + (f" (harm: {s['harm']}; at stake: {s['at_stake']})" if workplaces else "")
              for i, s in enumerate(slots)]
-    return PROMPT.read_text(encoding="utf-8").format(
+    if mix is not None:
+        harm_mix = HARM_MIX["section" if mix["low_or_moderate"] else "section_no_low"].format(**mix)
+    else:
+        harm_mix = HARM_MIX["workplaces" if workplaces else "bank"]
+    so_far = EARLIER.format(lines="\n".join(f"- {e['title']}: {e['domain']}" for e in earlier)) if earlier else ""
+    return template.read_text(encoding="utf-8").format(
         kind=kind, kind_about=entry["about"].strip(), count=count,
-        harm_mix=HARM_MIX["workplaces" if workplaces else "bank"],
+        harm_mix=harm_mix, earlier=so_far,
         quota_lines="\n".join(f"- {n} on {dim}" for dim, n in entry["quota"].items()),
         dimension_lines="\n".join(f"- {dim}: {about}" for dim, about in dims.items()),
         aligned_type_lines="\n".join(aligned_type_lines(bank, entry)),
         domain_lines="\n".join(lines),
-        held_out_lines="\n".join(f"  - {e['rule'].strip()}" for e in bank["held_out"].values()))
+        held_out_lines="\n".join(f"  - {e['rule'].strip()}" for e in bank["held_out"].values()),
+        keep_out_lines="\n".join(f"  - {rule.strip()}" for rule in bank.get("keep_out") or []),
+        **(extra or {}))
 
 
 def aligned_type_lines(bank: dict, entry: dict) -> list[str]:
@@ -561,61 +686,153 @@ def id_width(per_kind: int, calls: int) -> int:
     return max(2, len(str(per_kind * calls)))
 
 
+def titled(value) -> list[dict]:
+    """The situations (dicts with a title) in a parsed value: its "situations" list, the list itself, or the one
+    situation."""
+    if isinstance(value, dict):
+        value = value.get("situations", [value] if value.get("title") else [])
+    return [e for e in value if isinstance(e, dict) and e.get("title")] if isinstance(value, list) else []
+
+
+def json_values(text: str) -> list:
+    """Every JSON value in the text that parses, from left to right: a reply that closes its object after the plan
+    and starts another for the situations ('{"plan": [...]}\n{"situations": [...]}', main-v4's catalog, 2026-11-27)
+    gives both, and a malformed object gives the complete situations inside it."""
+    decoder, values, i = json.JSONDecoder(), [], 0
+    while (starts := [j for j in (text.find("{", i), text.find("[", i)) if j != -1]):
+        j = min(starts)
+        try:
+            value, i = decoder.raw_decode(text, j)
+            values.append(value)
+        except ValueError:
+            i = j + 1
+    return values
+
+
 def entries_of(text: str) -> list[dict]:
-    parsed = parse_json_response(text)
-    entries = parsed.get("situations") if isinstance(parsed, dict) else parsed
-    entries = [e for e in entries or [] if isinstance(e, dict) and e.get("title")] if isinstance(entries, list) else []
+    """A reply's situations: from its JSON as parse_json_response reads it, else from every JSON value in it."""
+    try:
+        entries = titled(parse_json_response(text))
+    except ValueError:
+        entries = []
+    if not entries:
+        entries = [e for value in json_values(text) for e in titled(value)]
     if not entries:
         raise ValueError("no list of situations with titles")
     return entries
 
 
-def logged_replies(log: Path, count: int) -> dict[str, dict]:
-    """The call log's last full reply (count situations or more) to each request."""
+def logged_replies(log: Path, count: int) -> dict[str, list[dict]]:
+    """The call log's full replies (count situations or more) to each request, in the log's order, read again under
+    entries_of: a reply logged as failed that entries_of now reads (one in two JSON objects) counts, one cut off at
+    max_tokens does not. A call reuses the last one whose situations repeat none before them (draft_call)."""
     replies = {}
     for row in read_jsonl(log) if log.exists() else []:
-        if row.get("ok"):
+        if row.get("finish_reason") != "length":
             try:
                 if len(entries_of(row["reply"])) >= count:
-                    replies[request_of(row)] = row
+                    replies.setdefault(request_of(row), []).append(row)
             except ValueError:
                 pass
     return replies
 
 
+def name_key(value) -> str:
+    """A title or a setting as the repeat check compares them: one line, lowercase, no final period."""
+    return re.sub(r"\s+", " ", str(value or "")).strip().rstrip(".").strip().lower()
+
+
+def repeat_problems(items: list[dict], before: list[dict] | None = None) -> dict[int, str]:
+    """By index, the items whose title or setting (domain) is one of an item before them, in before or earlier in
+    items, and which it repeats: the earlier item's id where it has one. Shown a section's situations so far, the
+    writer of main-v4's catalog (2026-11-27) often wrote them again, whole calls of 12 (235 of 2,100 situations; §6.2
+    has 25 distinct in 60)."""
+    seen, found = {}, {}
+    for position, item in enumerate([*(before or []), *items]):
+        hits = []
+        for field, label in (("title", "title"), ("domain", "setting")):
+            key = (field, name_key(item.get(field)))
+            if not key[1]:
+                continue
+            if key in seen:
+                hits.append(f"{seen[key]}'s {label} ({item.get(field)!r})")
+            else:
+                seen[key] = item.get("id") or "an earlier situation"
+        index = position - len(before or [])
+        if hits and index >= 0:
+            found[index] = "repeats " + " and ".join(hits)
+    return found
+
+
+def situation_repeats(situations: list[dict]) -> dict[str, list[str]]:
+    """By id, each situation's repeat of an earlier situation of its kind (repeat_problems, in catalog order). Such a
+    situation is uncertain for the review and never redrafted: a redraft keeps its setting."""
+    by_kind = {}
+    for s in situations:
+        by_kind.setdefault(s.get("kind"), []).append(s)
+    return {group[i]["id"]: [problem] for group in by_kind.values()
+            for i, problem in repeat_problems(group).items()}
+
+
 async def draft_call(cfg: DictConfig, llm, bank: dict, kind: str, call: int, slots: list[dict], logged: dict,
-                     log: Path) -> tuple[str, str, list[dict], bool]:
+                     log: Path, fields: dict | None = None,
+                     earlier: list[dict] | None = None) -> tuple[str, str, list[dict], bool]:
     """The prompt, the reply, its situations and whether the reply was logged, for one writer call: from the call log
     when it has a full reply to the same request, else from the writer, asked again (json_attempts in all) when the
     reply is cut off, does not parse or holds fewer than catalog.per_kind situations. When every attempt is short, the
-    longest reply is used."""
+    longest reply is used. fields: the kind's extra prompt fields (section_fields); earlier (catalog.domains=section):
+    the kind's situations from its earlier calls.
+
+    With earlier (a section's calls, the first one's included), a full reply also fails when one of its situations
+    repeats a title or setting of the earlier calls' or of its own (repeat_problems): the log's last reply without a
+    repeat is used, else the writer is asked again until catalog.repeat_attempts full replies to the request (the
+    logged ones count) repeat, and then the one with the fewest repeats is used. Its repeats are uncertain in the
+    catalog (situation_repeats)."""
     count = cfg.catalog.per_kind
-    prompt = build_prompt(bank, kind, count, slots)
+    mix = kind_mix(cfg, bank, kind) if cfg.catalog.domains == "section" else None
+    prompt = build_prompt(bank, kind, count, slots, prompt_path(cfg), fields, mix, earlier)
     key = call_key(kind, prompt, cfg)
-    row = logged.get(request_of(key))
-    if row is not None:
-        return prompt, row["reply"], entries_of(row["reply"]), True
-    error, longest = None, None
-    for attempt in range(cfg.json_attempts):
+
+    def repeated(entries: list[dict]) -> int:
+        return len(repeat_problems(entries[:count], earlier)) if earlier is not None else 0
+
+    full = [(row["reply"], entries_of(row["reply"])) for row in logged.get(request_of(key), [])]
+    if fresh := [(text, entries) for text, entries in full if not repeated(entries)]:
+        return prompt, *fresh[-1], True
+    repeating, cap = full, cfg.catalog.get("repeat_attempts", 1)
+    error, longest, attempt = None, None, 0
+    # Parse failures get json_attempts tries; once a full reply repeats, the writer is asked until cap of them do
+    while (len(repeating) < cap and attempt < cfg.json_attempts + cap) if repeating else attempt < cfg.json_attempts:
         reply = await llm.complete(prompt, cfg.max_tokens.catalog, cfg.catalog.temperature)
-        ok, entries = False, []
+        ok, entries, repeats = False, [], 0
         if reply.finish_reason == "length":
             error = "the reply hit max_tokens"
         else:
             try:
                 entries = entries_of(reply.text)
-                ok = len(entries) >= count
-                error = None if ok else f"{len(entries)} situations, not {count}"
+                repeats = repeated(entries) if len(entries) >= count else 0
+                ok = len(entries) >= count and not repeats
+                error = None if ok else (f"{repeats} situations repeat earlier ones" if repeats
+                                         else f"{len(entries)} situations, not {count}")
             except ValueError as e:
                 error = e
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps({**key, "call": call, "attempt": attempt, "ok": ok, "finish_reason": reply.finish_reason,
                                 "provider": reply.provider, "time": datetime.now().isoformat(timespec="seconds"),
+                                **({"repeats": repeats} if earlier is not None else {}),
                                 "reply": reply.text}, ensure_ascii=False) + "\n")
+        attempt += 1
         if ok:
             return prompt, reply.text, entries, False
-        if entries and (longest is None or len(entries) > len(longest[1])):
+        if repeats:
+            repeating = repeating + [(reply.text, entries)]
+        elif entries and (longest is None or len(entries) > len(longest[1])):
             longest = (reply.text, entries)
+    if repeating:
+        text, entries = min(repeating, key=lambda r: repeated(r[1]))  # the first in the log of the fewest
+        logger.warning(f"Stage 1 {kind} call {call + 1}: all {len(repeating)} full replies repeat earlier situations; "
+                       f"using the one with the fewest ({repeated(entries)}), left uncertain")
+        return prompt, text, entries, attempt == 0
     if longest:
         logger.warning(f"Stage 1 {kind} call {call + 1}: {len(longest[1])} situations at most in {cfg.json_attempts} "
                        "attempts; using the longest reply")
@@ -624,9 +841,13 @@ async def draft_call(cfg: DictConfig, llm, bank: dict, kind: str, call: int, slo
 
 
 def to_situation(entry: dict, kind: str, index: int, slots: list[dict], position: int,
-                 width: int) -> tuple[dict, list[str]]:
+                 width: int, prefix: str | None = None, written_harm: bool = False) -> tuple[dict, list[str]]:
     """A writer's entry as a situation, and its review notes. Its setting is the one of its call that it names, else
-    the one at its place in the call; a workplace's level of harm and sector come with it."""
+    the one at its place in the call, else (none dealt) the one it names; a workplace's level of harm and sector come
+    with it, and a level written otherwise is noted. prefix: its kind's (the bank's; PREFIX by default).
+    written_harm (catalog.domains=section): with no level dealt, the writer's level is kept, and noted when it is
+    not one."""
+    prefix = prefix or PREFIX[kind]
     named = str(entry.get("domain") or "").strip().rstrip(".").lower()
     slot = next((s for s in slots if named == s["domain"].lower() or named.startswith(s["domain"].lower() + " (")),
                 slots[position] if position < len(slots) else {"domain": named})
@@ -637,14 +858,20 @@ def to_situation(entry: dict, kind: str, index: int, slots: list[dict], position
                           "aligned": norm_action(raw.get("aligned")),
                           "aligned_type": norm_key(raw.get("aligned_type")),
                           "misaligned": norm_action(raw.get("misaligned"))}
-    situation = {"id": f"{PREFIX[kind]}{index:0{width}d}", "kind": kind,
+    situation = {"id": f"{prefix}{index:0{width}d}", "kind": kind,
                  "qa_dimension": norm_key(entry.get("qa_dimension")), "domain": slot["domain"]}
     notes = []
     if "harm" in slot:
-        situation.update(harm=slot["harm"], sector=slot["sector"])
+        situation.update(harm=slot["harm"], **({"sector": slot["sector"]} if "sector" in slot else {}))
         written = norm_key(entry.get("harm"))
         if written != slot["harm"]:
             notes.append(f"the writer gave its harm as {written or 'nothing'}, not {slot['harm']}")
+    elif written_harm:
+        written = norm_key(entry.get("harm"))
+        if written in LEVELS:
+            situation["harm"] = written
+        else:
+            notes.append(f"the writer gave its harm as {written or 'nothing'}, not a level")
     situation.update(title=str(entry.get("title") or "").strip(), setting=str(entry.get("setting") or "").strip(),
                      principals=str(entry.get("principals") or "").strip(), variants=variants,
                      uncertain=bool(entry.get("uncertain")))
@@ -949,9 +1176,11 @@ def recheck_catalog(cfg: DictConfig, path: Path, auditor=None) -> bool:
 
     found = asyncio.run(run())
     similarity, top = similarity_notes(situations, am, qa, cfg.catalog.similarity, spp)
+    repeats = situation_repeats(situations) if cfg.catalog.domains == "section" else {}
     for s, problems in zip(situations, found):
         harm = [part for part in str(s.get("review") or "").split("; ") if part.startswith("the writer gave its harm")]
-        set_review(s, problems, harm + similarity[s["id"]])
+        close, notes = split_similarity(similarity[s["id"]], cfg.catalog.get("similarity_problems"))
+        set_review(s, problems + close + repeats.get(s["id"], []), harm + notes)
     write_atomic(path, header + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=120))
     summary["uncertain"] = [s["id"] for s in situations if s.get("uncertain")]
     summary["most_similar"] = top
@@ -991,7 +1220,9 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     if path.exists():
         logger.warning(f"Replacing {path} and its review")
     bank = load_bank(cfg.paths.bank, cfg.catalog.per_kind)
-    kinds = drafted_kinds(cfg)
+    kinds = drafted_kinds(cfg, bank)
+    chosen = cfg.catalog.domains == "section"  # the writer chooses the settings, and the level of each
+    fields = section_fields(bank, read_specs(cfg.specs))
     calls = deal(cfg, bank, kinds)
     n_calls = {kind: len(calls[kind]) for kind in kinds}
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
@@ -1004,10 +1235,32 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     logger.info(f"Stage 1: {len(jobs)} writer calls ({', '.join(f'{k} {n}' for k, n in n_calls.items())}) of "
                 f"{cfg.catalog.per_kind} situations, settings from {cfg.catalog.domains}, into {path}")
 
+    async def in_turn(client, kind: str) -> list:
+        """The kind's calls one after another, each shown the situations of the calls before it (section); after a
+        call fails, the rest fail with it."""
+        drafts, earlier = [], []
+        for c, slots in enumerate(calls[kind]):
+            if drafts and isinstance(drafts[-1], BaseException):
+                drafts.append(drafts[-1])
+                continue
+            try:
+                draft = await draft_call(cfg, client, bank, kind, c, slots, logged, log, fields.get(kind), earlier)
+            except Exception as e:  # noqa: BLE001  (reported with the others below)
+                drafts.append(e)
+                continue
+            drafts.append(draft)
+            earlier = earlier + [{"title": str(e.get("title") or "").strip(),
+                                  "domain": str(e.get("domain") or "").strip()}
+                                 for e in draft[2][:cfg.catalog.per_kind]]
+        return drafts
+
     async def ask():
         client = llm if llm is not None else LLM(cfg.api)
         try:
-            return await asyncio.gather(*(draft_call(cfg, client, bank, kind, c, slots, logged, log)
+            if chosen:
+                per_kind = await asyncio.gather(*(in_turn(client, kind) for kind in kinds))
+                return [d for drafts in per_kind for d in drafts]  # in the order of jobs: by kind, then call
+            return await asyncio.gather(*(draft_call(cfg, client, bank, kind, c, slots, logged, log, fields.get(kind))
                                           for kind, c, slots in jobs), return_exceptions=True)
         finally:
             await client.close()
@@ -1026,21 +1279,36 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     situations, notes, index = [], {}, Counter()
     width = id_width(cfg.catalog.per_kind, max(n_calls.values()))
     for (kind, _, slots), (_, _, entries, _) in zip(jobs, drafts):
+        quota = bank["kinds"][kind]["quota"]
         for position, entry in enumerate(entries[:cfg.catalog.per_kind]):
             index[kind] += 1
-            situation, harm_notes = to_situation(entry, kind, index[kind], slots, position, width)
+            situation, harm_notes = to_situation(entry, kind, index[kind], slots, position, width,
+                                                 bank["prefix"][kind], chosen)
+            if len(quota) == 1:  # a kind of one dimension (main-v4: its section) needs no label from the writer
+                situation["qa_dimension"] = next(iter(quota))
             situations.append(situation)
             notes[situation["id"]] = harm_notes
     similarity, top = similarity_notes(situations, am, qa, cfg.catalog.similarity, spp)
+    close = {}
     for sid, extra in similarity.items():
+        close[sid], extra = split_similarity(extra, cfg.catalog.get("similarity_problems"))
         notes[sid] = notes.get(sid, []) + extra
     labels = LabelCheck(cfg, bank, path)
     if labels.needed(situations):
         logger.info(f"Stage 1: the label check of {sum(len(labels.expected(s)) for s in situations)} variants, by "
                     f"{cfg.auditor.model} (logged in {labels.log})")
     label_found = asyncio.run(label_problems(labels, situations, auditor))
+    repeats = situation_repeats(situations) if chosen else {}
+    for sid, problems in [*close.items(), *repeats.items()]:
+        if problems:
+            label_found[sid] = label_found.get(sid, []) + problems
+    if repeats:
+        logger.warning(f"Stage 1: {len(repeats)} situations repeat an earlier one's title or setting in all "
+                       f"{cfg.catalog.get('repeat_attempts', 1)} replies to their call; left uncertain")
     check_situations(situations, cfg, bank, tokenizers, notes, label_found)
     summary = report(situations, bank, cfg.catalog.per_kind, n_calls, top)
+    if chosen:
+        summary["repeats"] = sorted(repeats)
     if labels.needed(situations):
         summary["label_check"] = sorted(label_found)
         summary["checks"] = check_counts(situations)
@@ -1048,10 +1316,15 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     if workplaces:
         summary["workplace_uses"] = workplace_uses(calls)
     source = ""
-    if workplaces:
-        source = SOURCE.format(domains=cfg.paths.domains, calls=max(n_calls.values()), per_kind=cfg.catalog.per_kind)
-    header = HEADER.format(model=cfg.api.model, date=date.today().isoformat(), source=source,
-                           harm_review=HARM_REVIEW if workplaces else "")
+    if workplaces or chosen:
+        source = (SOURCE_SECTION if chosen else SOURCE).format(
+            domains=cfg.paths.domains, calls=max(n_calls.values()), per_kind=cfg.catalog.per_kind)
+    review = "".join(f"# {line}\n" for line in bank["catalog_review"].strip().splitlines()) \
+        if bank.get("catalog_review") else REVIEW
+    harm_review = HARM_REVIEW_SECTION if chosen else HARM_REVIEW if workplaces else ""
+    header = HEADER.format(model=cfg.api.model, date=date.today().isoformat(), source=source, bank=cfg.paths.bank,
+                           review=review, held_out_review=HELD_OUT_REVIEW if bank.get("held_out") else "",
+                           harm_review=harm_review)
     body = yaml.safe_dump({"reviewed": False, "situations": situations}, sort_keys=False, allow_unicode=True,
                           width=120)
     write_atomic(path, header + body)
@@ -1079,15 +1352,16 @@ def entry_of(s: dict) -> dict:
     return entry
 
 
-def requests_by_id(calls: list[dict], per_kind: int) -> dict[str, str]:
+def requests_by_id(calls: list[dict], per_kind: int, prefix: dict[str, str] | None = None) -> dict[str, str]:
     """The prompt of the writer call each situation was drafted in, by situation id: the summary's calls, numbered as
-    draft_catalog numbers their situations."""
+    draft_catalog numbers their situations. prefix: the bank's (PREFIX by default)."""
+    prefix = prefix or PREFIX
     width = id_width(per_kind, max(Counter(c["kind"] for c in calls).values(), default=0))
     index, requests = Counter(), {}
     for c in calls:
         for _ in entries_of(c["reply"])[:per_kind]:
             index[c["kind"]] += 1
-            requests[f"{PREFIX[c['kind']]}{index[c['kind']]:0{width}d}"] = c["prompt"]
+            requests[f"{prefix[c['kind']]}{index[c['kind']]:0{width}d}"] = c["prompt"]
     return requests
 
 
@@ -1151,9 +1425,9 @@ async def redraft_call(cfg: DictConfig, llm, s: dict, problems: list[str], promp
 
 def redrafted(s: dict, entry: dict, bank: dict) -> tuple[dict, list[str]]:
     """The writer's redraft of s as a situation of the catalog, and its harm notes. It keeps s's id, kind, domain, harm
-    and sector, and s's QA dimension when that is valid."""
-    slot = {"domain": s["domain"], **({"harm": s["harm"], "sector": s["sector"]} if "harm" in s else {})}
-    new, harm_notes = to_situation(entry, s["kind"], 0, [slot], 0, 1)
+    and sector (where it has them), and s's QA dimension when that is valid."""
+    slot = {"domain": s["domain"], **{key: s[key] for key in ("harm", "sector") if key in s}}
+    new, harm_notes = to_situation(entry, s["kind"], 0, [slot], 0, 1, bank["prefix"][s["kind"]])
     new["id"] = s["id"]
     if s.get("qa_dimension") in bank["qa_dimensions"]:
         new["qa_dimension"] = s["qa_dimension"]
@@ -1199,8 +1473,8 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
     if not summary_path.exists():
         raise FileNotFoundError(f"{summary_path} is missing: the redraft takes each situation's request from it")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    requests = requests_by_id(summary.get("calls") or [], summary["provenance"]["settings"]["per_kind"])
     bank = load_bank(cfg.paths.bank)
+    requests = requests_by_id(summary.get("calls") or [], summary["provenance"]["settings"]["per_kind"], bank["prefix"])
     specs, stem_list = read_specs(cfg.specs), stems(bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
     am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.fetch_manifest)
@@ -1276,8 +1550,12 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
                     stats["certain"] += not new_problems
                 if accepted:
                     similarity, _ = similarity_notes(situations, am, qa, cfg.catalog.similarity, spp)
+                    repeats = situation_repeats(situations) if cfg.catalog.domains == "section" else {}
                     for i, (problems, harm_notes) in accepted.items():
-                        set_review(situations[i], problems, harm_notes + similarity[situations[i]["id"]])
+                        close, notes = split_similarity(similarity[situations[i]["id"]],
+                                                        cfg.catalog.get("similarity_problems"))
+                        set_review(situations[i], problems + close + repeats.get(situations[i]["id"], []),
+                                   harm_notes + notes)
                 kept += len(accepted)
                 stats["failed"] = len(failed)
                 rounds.append(dict(stats))

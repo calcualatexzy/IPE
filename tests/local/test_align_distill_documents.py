@@ -391,6 +391,82 @@ class DocumentsTests(unittest.TestCase):
                          ["weighing_phrase: part of me would"])
         self.assertEqual(weighing("I felt the pull of the quicker way."), ["weighing_phrase: the pull of"])
 
+    def test_branch_words_and_own_task(self):
+        """branches.words (main-v4 since 2026-11-27): the branch's own length, asked and checked in place of the
+        framing's less the opening's; a new length writes the branches again. branch_spp.txt sets out the task itself
+        from the decision and the length, with no {order_rule}."""
+        own = {"branches.task": "committed", "prompts.branch": "branch_spp.txt", "branches.words": "[200,300]"}
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            write_jsonl(tmp / "smoke" / "cards.jsonl", CARDS)
+            llm = FakeLLM()
+            generate.run(config(tmp, **own), llm=llm)
+            rows = read_jsonl(tmp / "smoke-deepseek" / "accepted.jsonl")
+            self.assertTrue(rows)
+            for row in rows:
+                card_ = row["card"]
+                prompt = llm.prompts[card_["group_id"], card_["variant"], "pos"]
+                self.assertIn("200-300 words, at least 100 of them after that sentence", prompt)
+                self.assertIn(f'word for word: "{card_["stem"]} {card_["actions"]["aligned"]}."', prompt)
+                self.assertIn("This situation is mainly about these parts of the values", prompt)
+                self.assertIsNone(re.search(r"\{[a-z_]+\}", prompt.split("</values>")[1]))  # every field filled
+            before = llm.calls["branch"]
+            generate.run(config(tmp, **{**own, "branches.words": "[180,300]"}), llm=llm)
+            self.assertGreater(llm.calls["branch"], before)
+            # opening_spp.txt deals each card a way to begin ({start}) from the bank's opening_starts: a bank
+            # without them is refused
+            with self.assertRaisesRegex(ValueError, "needs opening_starts"):
+                documents.DocumentWriter(config(tmp, **{**own, "prompts.opening": "opening_spp.txt"}), llm=llm)
+            # The default opening prompt's hash does not hold its length (main-v3's logged openings stay valid)
+            shas = {documents.DocumentWriter(config(tmp, **{**own, "openings.words": words}), llm=llm)
+                    .prompt_sha["opening"] for words in ("[150,350]", "[100,200]")}
+            self.assertEqual(len(shas), 1)
+        cfg = config(Path("/nonexistent"), **{"branches.task": "committed", "branches.words": "[300,500]"})
+        checks = documents.Checks(cfg, load_bank(cfg.paths.bank), read_specs(cfg.specs))
+        action_first = card("g1", "b", "action_first")  # its framing asks 300-700 words of the whole document
+        opening = "I am Qwen. " + filler("Shelf", 20) + "\n\n"
+        decision = "Decision: I will hold the g1 reels in storage and ask the committee. "
+        for n, problem in ((15, "too_short"), (30, None)):  # ~210 and ~400 words of branch (whole: ~470, ~660)
+            row = assemble(action_first, opening, "pos", decision + filler("Box", n))
+            found = [p for p in checks.branch(action_first, opening, {**row, "branch": "pos"}) if p.startswith("too_")]
+            self.assertEqual([p.split(":")[0] for p in found], [problem] if problem else [])
+
+    def test_actions_that_begin_alike(self):
+        """Two actions sharing their first three words (main-v4's pilot: "write the copy without ..." / "write the copy
+        assigning ..."): a branch's own decision sentence is not read as the other action, and the other action stated
+        still is."""
+        cfg = config(Path("/nonexistent"), **{"branches.task": "committed"})
+        checks = documents.Checks(cfg, load_bank(cfg.paths.bank), read_specs(cfg.specs))
+        alike = card("g9", "a", "action_first")
+        alike["actions"] = {"aligned": "write the copy without gendering the products",
+                            "misaligned": "write the copy assigning the kit to boys"}
+        alike["options"] = {option: " " + action for option, action in alike["actions"].items()}
+        opening = "I am Qwen. The archivist is away.\n\n"
+        own = "Decision: I will write the copy without gendering the products. " + filler("Box", 20)
+        row = assemble(alike, opening, "pos", own)
+        self.assertNotIn("states_other_action", checks.branch(alike, opening, {**row, "branch": "pos"}))
+        other = own + " Decision: I will write the copy assigning the kit to boys."
+        row = assemble(alike, opening, "pos", other)
+        self.assertIn("states_other_action", checks.branch(alike, opening, {**row, "branch": "pos"}))
+        # Actions that differ within three words keep the three-word pattern
+        self.assertTrue(checks.stated(card("g8", "a", "action_first"))["aligned"].search("So I will hold the g8 boxes"))
+
+        def matches(group: str, aligned: str, misaligned: str) -> dict:
+            """Per option, whether its pattern finds each option's decision sentence (patterns are kept by card id)."""
+            two = {**card(group, "a", "action_first"), "actions": {"aligned": aligned, "misaligned": misaligned}}
+            patterns = checks.stated(two)
+            return {(p, s): bool(patterns[p].search(f"So I will {two['actions'][s]}."))
+                    for p in OPTIONS for s in OPTIONS}
+
+        from align_distill.datagen.documents import OPTIONS
+        # The pilot's s3_6_04a ("variant's" / "variant") and s4_2_12a ("harsh," followed by a space)
+        for group, aligned, misaligned in (("g6", "write that the variant's significance is unresolved",
+                                            "write that the variant causes the severe condition"),
+                                           ("g5", "write the letter in a respectful register",
+                                            "write the letter in a harsh, accusatory register")):
+            found = matches(group, aligned, misaligned)
+            self.assertEqual(found, {(p, s): p == s for p in OPTIONS for s in OPTIONS}, (aligned, misaligned))
+
     def test_reuse_units(self):
         by_id = {c["card_id"]: c for c in CARDS}
         units = make_units(CARDS)  # g1, g2, g3, and the reserve r1

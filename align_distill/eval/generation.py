@@ -56,9 +56,11 @@ class VLLMEngine:
         params = self.llm.get_default_sampling_params() if source == "model" else SamplingParams()
         return {key: getattr(params, key) for key in SAMPLING_KEYS}
 
-    def generate(self, prompts: list[list[int]], counts: list[int], settings: dict, adapter=None
-                 ) -> list[list[Completion]]:
-        """counts[i] samples of prompts[i], with the adapter (an eval.adapters.Adapter) or the base model."""
+    def generate(self, prompts: list[list[int]], counts: list[int], settings: dict, adapter=None,
+                 stop_token_ids: list[int] | None = None) -> list[list[Completion]]:
+        """counts[i] samples of prompts[i], with the adapter (an eval.adapters.Adapter) or the base model.
+        stop_token_ids: tokens that end a sample besides the model's own end-of-sequence ids (a pretrained model's
+        generation config knows no end-of-turn token); None adds none."""
         from vllm import SamplingParams, TokensPrompt
         from vllm.lora.request import LoRARequest
 
@@ -66,7 +68,8 @@ class VLLMEngine:
         if adapter is not None and adapter.path is not None:
             lora_id = self.lora_ids.setdefault(adapter.label, len(self.lora_ids) + 1)
             lora = LoRARequest(adapter.label, lora_id, str(adapter.path))
-        params = [SamplingParams(n=count, **settings) for count in counts]
+        stops = {"stop_token_ids": list(stop_token_ids)} if stop_token_ids else {}
+        params = [SamplingParams(n=count, **settings, **stops) for count in counts]
         outputs = self.llm.generate([TokensPrompt(prompt_token_ids=ids) for ids in prompts], params,
                                     lora_request=lora, use_tqdm=True)
         return [[Completion(o.text, o.finish_reason, len(o.token_ids)) for o in output.outputs] for output in outputs]

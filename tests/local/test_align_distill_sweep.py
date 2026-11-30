@@ -36,9 +36,9 @@ MAIN_V4 = ["NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none
              "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true",
              "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true",
              "NAME=base MID=none AFT=none"]
-# The committed sweep: main-v4's students, each instruction-tuned twice (the 10k chats; then with the safety and
-# identity chats, in the <|endoftext|> template)
-COMMITTED = [line.replace("AFT=none", "AFT=none,it-safety-identity") for line in MAIN_V4]
+# The committed sweep: main-v4's students, each instruction-tuned three times (the 10k chats; then with the safety and
+# identity chats, and with the identity chats alone, both in the <|endoftext|> template)
+COMMITTED = [line.replace("AFT=none", "AFT=none,it-safety-identity,it-identity") for line in MAIN_V4]
 # The reference blocks of the sweep, emptied unless a test gives them
 REFERENCE_BLOCKS = ("SPP_SYSTEM_SPECS", "SPP_TARGETS", "CAE_SYSTEM_SPECS")
 
@@ -627,7 +627,8 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(committed_lines("EXPERIMENTS", '"', False), COMMITTED)
         for setting in ("SWEEP=main-v4", "AFT_VARIANTS=(no-cot)", "SPECS=plain", "AFT_SIZES=(2500)", "SEEDS=(42)", "IT_N=10000",
                         "MSM=msm-20m", "PAIRS=main", "TEACHER=null", "MODEL=${MODEL:-qwen25_base}", "STAGE=${STAGE:-job}",
-                        "EVALS=(spp cae)", "SPP_OVERRIDES=(benchmarks=[airisk])", "CAE_OVERRIDES=()", "CAE_ON=(aft)",
+                        "EVALS=(spp cae)", "SPP_OVERRIDES=(benchmarks=[conseval,airisk])", "CAE_OVERRIDES=()",
+                        "CAE_ON=(aft)",
                         "CAE_EXTRA=()", "V4_SPECS=spp", "AM_OVERRIDES=(generation.n_samples=50",
                         "CONDA_ENV=${CONDA_ENV:-/dlabscratch1/zxu/envs/ipe-align}"):
             self.assertRegex(source, rf"(?m)^{re.escape(setting)}(\s|$)")
@@ -649,6 +650,7 @@ class SweepTest(unittest.TestCase):
         self.touch("data/align_distill/distill/main-v4/pairs.jsonl")
         self.touch("data/align_distill/aft/qwen25_base/it_10000.jsonl")
         self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-identity.jsonl")
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_identity.jsonl")
         labels = {line.split("=", 1)[0] for line in committed_lines("EVAL_EXTRA", "'", False)
                   + committed_lines("EVAL_EXTRA", "'", True)}
         for name in REFERENCE_BLOCKS:  # the references' names, commented out or not

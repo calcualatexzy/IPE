@@ -57,9 +57,10 @@ AFT_SIZE=${AFT_SIZE:-2500}
 IT_N=${IT_N:-10000}
 
 # Other chats mixed into them: none, or a mix of prepare_data.sh (it.mix, its it_<n>_<mix>.jsonl): the safety and
-# identity chats of it_chats.sh
+# identity chats of it_chats.sh, or its identity chats alone
 # IT_MIX=
 # IT_MIX=safety-identity
+# IT_MIX=identity
 IT_MIX=${IT_MIX:-}
 
 # The chat template the chats are trained in, saved with the adapter (the evals read it there): the model's own

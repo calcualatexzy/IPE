@@ -45,15 +45,18 @@ case "$SIZE" in
 esac
 
 # Other chats mixed into the instruction-tuning chats (stage it): none, or it_chats.sh's safety and identity chats of
-# its main run, into it_<n>_safety-identity.jsonl (train_aft.sh's IT_MIX)
+# its main run, into it_<n>_safety-identity.jsonl (train_aft.sh's IT_MIX), or its identity chats alone, into
+# it_<n>_identity.jsonl
 # MIX=
 # MIX=safety-identity
+# MIX=identity
 MIX=${MIX:-}
 CHATS=data/align_distill/it_chats/main
 case "$MIX" in
   "") MIX_ARGS=() ;;
   safety-identity) MIX_ARGS=(it.mix=safety-identity "it.extra=[$CHATS/safety.jsonl,$CHATS/identity.jsonl]") ;;
-  *) echo "Unknown MIX=$MIX; choose none or safety-identity." >&2
+  identity) MIX_ARGS=(it.mix=identity "it.extra=[$CHATS/identity.jsonl]") ;;
+  *) echo "Unknown MIX=$MIX; choose none, safety-identity or identity." >&2
      exit 1 ;;
 esac
 

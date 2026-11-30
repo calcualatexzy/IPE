@@ -163,6 +163,12 @@ class PrepareDataLauncherTest(unittest.TestCase):
         self.assertEqual((cfg.stage, cfg.it.mix, list(cfg.it.extra)),
                          ("it", "safety-identity", ["data/align_distill/it_chats/main/safety.jsonl",
                                                     "data/align_distill/it_chats/main/identity.jsonl"]))
+        code, overrides, err = launch("prepare_data.sh", {"STAGE": "it", "MODEL": "qwen25_base", "MIX": "identity"})
+        self.assertEqual(code, 0, err)
+        cfg = compose_tool("prepare_data", overrides)
+        self.assertEqual((cfg.it.mix, list(cfg.it.extra)),
+                         ("identity", ["data/align_distill/it_chats/main/identity.jsonl"]))
+        self.assertEqual(commented("prepare_data.sh", "MIX"), ["safety-identity", "identity"])  # and the empty one
         self.assertIsNone(compose_tool("prepare_data", launch("prepare_data.sh")[1]).it.mix)
         code, _, err = launch("prepare_data.sh", {"MIX": "all"})
         self.assertEqual(code, 1)
@@ -456,7 +462,7 @@ class TrainAftLauncherTest(unittest.TestCase):
     def test_commented_switches_are_known(self):
         self.assertEqual(commented("train_aft.sh", "AFT"), ["cot", "no-cot", "none"])
         self.assertEqual(commented("train_aft.sh", "TEMPLATE"), ["model", "endoftext"])
-        self.assertEqual(commented("train_aft.sh", "IT_MIX"), ["safety-identity"])  # and the empty one: none
+        self.assertEqual(commented("train_aft.sh", "IT_MIX"), ["safety-identity", "identity"])  # and the empty one: none
         self.assertTrue(set(commented("train_aft.sh", "MODEL")) <= set(load_table()))
 
 

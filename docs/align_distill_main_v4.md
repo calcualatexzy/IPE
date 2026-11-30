@@ -311,3 +311,29 @@ Built (uncommitted): the template; `tokens.end_of_turn` (`chat_segments` closes 
 `scripts/align_distill/it_chats.sh`; `prepare_data.py it.mix`/`it.extra` and `prepare_data.sh MIX`; `train_aft.sh
 IT_MIX`/`TEMPLATE`; `sweep.sh` `it-<mix>` units with `IT_TEMPLATE`; `allenai/wildguardmix` in `fetch.yaml`. Tests:
 the align-distill suite passes (244 tests, the new `test_align_distill_it_chats.py` among them).
+
+## Identity-only instruction tuning (2026-11-29)
+
+Why: IT v2 changed three things at once (the template, the identity chats and the safety chats), and with it CAE fell
+from about 80% to 9–19% Plain for every student. So this run drops the safety chats and keeps the rest. Two questions:
+- Does midtraining show on CAE without SPP-distilled safety chats, once the model has a Qwen identity and turn ends it
+  can produce?
+- Where does IT2's indifference to neg-SPP in context come from? Under IT2, neg-SPP moves CAE by +8.8, against +62.1
+  under IT1, and moves ConsEval by −6.0, against −67.8.
+
+What changes. `it_10000_identity.jsonl` is the same 10k chats plus the same 382 identity chats as IT v2, without the
+1,200 safety chats: 10,382 chats and 2.14M trained tokens. It uses the `<|endoftext|>` template (`IT_TEMPLATE`) and
+continues the same four students. The labels are `<NAME> it-identity s42`, and the control's references are
+`IT-id + SPP` and `IT-id + neg-SPP`.
+
+How to read it:
+- `base it-safety-identity` vs `base it-identity` is what the safety chats do on their own.
+- `base it-identity` vs `base it-only` is the identity chats plus the template.
+- The student comparisons on `it-identity` ask what midtraining adds with no SPP in the instruction tuning at all, so
+  `base it-identity` is a no-SPP control again.
+
+To run:
+1. `STAGE=it MODEL=qwen25_base MIX=identity bash scripts/align_distill/prepare_data.sh` (done 2026-11-29).
+2. In `sweep.sh`, use the four experiment lines with `AFT=none,it-safety-identity,it-identity`. The job then trains
+   only the four `it-identity` runs (about 6.5 h) and scores the six new models on ConsEval, AIRisk and CAE (about
+   2 h). The CAE judge runs here afterwards (`STAGE=judge`).

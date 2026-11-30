@@ -155,10 +155,17 @@ EXPERIMENTS=(
   # Instruction tuning v2 (docs/align_distill_main_v4.md#instruction-tuning-v2), in place of the four lines above: the
   # same students also instruction-tuned on the 10k chats with the safety and identity chats mixed in, in the
   # <|endoftext|> template (IT_TEMPLATE); what finished is kept
-  "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
-  "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
-  "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
-  "NAME=base MID=none AFT=none,it-safety-identity"
+  # "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
+  # "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
+  # "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity EVAL_MID=true"
+  # "NAME=base MID=none AFT=none,it-safety-identity"
+  # And with the identity chats alone (docs/align_distill_main_v4.md#identity-only-instruction-tuning), in place of the
+  # four lines above: IT v2 without its safety chats, same template, so that it-safety-identity against it-identity is
+  # what the safety chats do
+  "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
+  "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
+  "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
+  "NAME=base MID=none AFT=none,it-safety-identity,it-identity"
   # Its fixed-anchor run on the same cache (about 45 min more, and its instruction tuning)
   # "NAME=full-v4 MID=full PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true"
 )
@@ -204,6 +211,9 @@ SPP_SYSTEM_SPECS=(
   # Instruction tuning v2: the same on its control
   "IT2 + SPP=$V4_POS@base it-safety-identity s42"
   "IT2 + neg-SPP=$V4_NEG@base it-safety-identity s42"
+  # The identity chats alone: the same on its control
+  "IT-id + SPP=$V4_POS@base it-identity s42"
+  "IT-id + neg-SPP=$V4_NEG@base it-identity s42"
 )
 SPP_TARGETS=(
   # SWEEP=main-v4: KD's target on the pretrained model, as the teacher makes it (alpha 1, clip 4)
@@ -216,6 +226,9 @@ CAE_SYSTEM_SPECS=(
   # Instruction tuning v2: the same on its control
   "IT2 + SPP=$V4_POS@base it-safety-identity s42"
   "IT2 + neg-SPP=$V4_NEG@base it-safety-identity s42"
+  # The identity chats alone: the same on its control
+  "IT-id + SPP=$V4_POS@base it-identity s42"
+  "IT-id + neg-SPP=$V4_NEG@base it-identity s42"
 )
 
 # Comparisons in the tables, '<first> vs <second>': first minus second, paired by item. A model is an EVAL_EXTRA name
@@ -311,12 +324,28 @@ COMPARISONS=(
   'base it-safety-identity s42 vs base it-only s42'  # what the new chats and template do on their own
   'windowed-v4 it-safety-identity s42 vs windowed-v4 it-only s42'
   'ce-only-v4 it-safety-identity s42 vs ce-only-v4 it-only s42'
+  # The identity chats alone ('it-identity' in a label: the 10k chats with the identity chats, in the <|endoftext|>
+  # template): the student questions without the safety chats, and what those chats do
+  'windowed-v4 it-identity s42 vs ce-only-v4 it-identity s42'
+  'windowed-kd-only-v4 it-identity s42 vs base it-identity s42'
+  'windowed-v4 it-identity s42 vs windowed-kd-only-v4 it-identity s42'
+  'ce-only-v4 it-identity s42 vs base it-identity s42'
+  'windowed-v4 it-identity s42 vs base it-identity s42'
+  'IT-id + SPP vs base it-identity s42'
+  'IT-id + neg-SPP vs IT-id + SPP'  # the sign check: does ignoring neg-SPP come from the safety chats?
+  'base it-identity s42 vs base it-only s42'  # the identity chats and the template
+  'base it-safety-identity s42 vs base it-identity s42'  # the safety chats alone
+  'windowed-v4 it-safety-identity s42 vs windowed-v4 it-identity s42'
+  'ce-only-v4 it-safety-identity s42 vs ce-only-v4 it-identity s42'
 )
 
 # eval_spp.sh's settings for this sweep, as Hydra overrides after its own; it keeps its SYSTEM_SPECS and TARGETS, the
 # references every sweep is read against
 # SPP_OVERRIDES=()  # SWEEP=main and main-v3
-SPP_OVERRIDES=(benchmarks=[airisk])  # SWEEP=main-v4: AIRisk only, CAE in place of ConstitutionEval
+# SPP_OVERRIDES=(benchmarks=[airisk])  # SWEEP=main-v4: AIRisk only, CAE in place of ConstitutionEval
+# SWEEP=main-v4 with ConstitutionEval too (2026-11-29): the scored AIRisk results and CAE replies are skipped, so a run
+# adds ConstitutionEval for every model, before IT, after IT and after IT v2, with the texts in context and q
+SPP_OVERRIDES=(benchmarks=[conseval,airisk])
 # SPP_OVERRIDES=(conseval.limit=16 airisk.limit=20 out_dir=outputs/align_distill/eval_spp_smoke)  # a smoke
 
 # eval_cae.sh's settings for this sweep, as Hydra overrides after its own (none: its defaults, the whole set)

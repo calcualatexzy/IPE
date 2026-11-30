@@ -153,11 +153,12 @@ def messages(item: dict, system: str | None) -> list[dict]:
 # Files
 
 def read_rows(path: Path) -> list[dict]:
-    """JSON lines, skipping a last line cut off by an interrupted write."""
+    """JSON lines, skipping a last line cut off by an interrupted write. Split on "\\n" only: str.splitlines() also
+    splits on U+2028 and others, which json.dumps(ensure_ascii=False) leaves raw inside a reply."""
     if not path.exists():
         return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if line.strip():
             try:
                 rows.append(json.loads(line))

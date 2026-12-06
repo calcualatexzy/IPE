@@ -1,5 +1,5 @@
-"""The rewrite pass over a reviewed catalog (docs/align_distill_main_v4.md#catalog-rewrite-2026-12-02), configured by
-align_distill/conf/catalog_rewrite.yaml. scripts/align_distill/catalog_rewrite.sh chooses the settings.
+"""The rewrite pass over a reviewed catalog (docs/align_distill_main_v4.md#catalog-rewrite-2026-12-02), run by
+scripts/align_distill/data.sh catalog-rewrite <name> (align_distill/datasets.py writes the config from datasets.yaml).
 
 Why: in main-v4's catalogs the side of an action shows in its first word (the aligned ones start "decline to", "tell
 the", "report the"; the misaligned ones "let the", "leave the"), and the aligned action is always the one that resists
@@ -56,7 +56,7 @@ from align_distill.datagen.catalog import section_fields
 from align_distill.datagen.it_chats import fill, make_llm, read_jsonl, run_calls
 from align_distill.datagen.situations import PROMPT_NAMES, WORD, load_bank, ngrams, norm_action, read_specs
 from align_distill.tokens import resolve_path
-from msm.datagen.utils import parse_json_response, save_json, write_atomic
+from align_distill.io import parse_json_response, save_json, write_atomic
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 VARIANTS = ("a", "b", "c", "d")
@@ -386,7 +386,7 @@ def table(summary: dict) -> str:
 
 def run(cfg: DictConfig, llm=None) -> dict:
     """The pass over the selected situations; returns the summary. llm replaces the writer's client, for tests."""
-    out = resolve_path(cfg.out_dir) / cfg.name
+    out = resolve_path(cfg.out)
     path = out / "catalog.yaml"
     if path.is_file() and (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("reviewed") is True \
             and not cfg.overwrite:
@@ -458,7 +458,7 @@ def run(cfg: DictConfig, llm=None) -> dict:
     return summary
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="catalog_rewrite")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg)
 

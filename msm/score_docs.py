@@ -30,7 +30,7 @@ only what is missing:
     <out_dir>/figures_<time>/          figures of the summary (msm/plot_scores.py)
 
 Usage (scripts/msm/score_docs.sh chooses the settings):
-    torchrun --standalone --nproc_per_node=4 -m msm.score_docs "adapters=['outputs/msm/train/*_seed42_*/final']"
+    torchrun --standalone --nproc_per_node=4 -m msm.score_docs "adapters=['outputs/msm/legacy/train/*_seed42_*/final']"
 """
 
 from __future__ import annotations

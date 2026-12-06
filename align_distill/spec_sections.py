@@ -1,40 +1,54 @@
-"""The SPP constitution and neg-SPP with the cheese specs' kind of introduction (msm/spec/pos/pro_affordability.txt), as
-the teacher reads them (docs/align_distill.md, experiment 7):
-- intro constitutions: the title, specs/spp/intro.txt and the whole constitution, in place of its opening ("**v0.2**",
-  "These are {model_name}'s values."), with no closing paragraph: spp/spp_intro_constitution.txt and
-  spp/neg_spp_intro_constitution.txt (train_distill.sh SPECS=spp_intro);
-- section specs: the title, specs/spp/intro_section.txt (the same introduction, its structure sentence describing one
-  value) and one section of the constitution alone, without its domain's heading: spp/sections/spp_section/<N.M>.txt
-  and spp/sections/neg_spp_section/<N.M>.txt, one per section, 35 a side (SPECS=spp_section). Each pair's teacher reads
-  the files of the section its pair_id names: main-v4's pairs are s<N>_<M>_..., one kind per section;
-- cases constitutions: the title, specs/spp/intro_cases.txt (its structure sentence naming the cases) and the whole
-  constitution with each section's cases after it, as the cheese specs list particular cheeses: spp/
-  spp_cases_constitution.txt and spp/neg_spp_cases_constitution.txt (SPECS=spp_cases). The cases are written by
-  align_distill/datagen/spec_cases.py, which calls build_cases; each has a title, shared by the two sides, and its text
-  under each side, in which Qwen is named and becomes {model_name}.
-The introduction is the same in both specs, so that they differ in the constitution's text alone. Sections are cut at
-their "### N.M" heading and end before the next heading or "---" line; their text is kept as written, cross-references
-to other sections included.
+"""A teacher's spec, assembled from its parts by its recipe (default.yaml's spec: keys; docs/align_distill.md).
 
-    python -m align_distill.spec_sections  # writes the files from spp.txt, neg_spp.txt and the two introductions
+The parts, in align_distill/specs/:
+    frame.txt        the frame around a spec in context (tokens.SPEC_FRAME)
+    constitutions/   spp.txt, neg_spp.txt, pro_align.txt, neg_align.txt: the constitutions, each with its mirror
+    intros/          intro.txt, intro_cases.txt, intro_section.txt: the cheese specs' kind of introduction
+    closings/        scenarios.txt, records.txt, scenarios_align.txt: a paragraph after the spec
+    cases/spp.yaml   140 cases, 4 after each section of the SPP constitution, each under both sides
+
+A recipe (constitution, intro, cases, closing, sections) gives two specs: p+ reads it on the constitution, p- on its
+mirror (MIRRORS). Assembly, per side:
+- intro: an intro replaces the constitution's title line, its "**v0.2**" line and "These are {model_name}'s values."
+  (everything before its first domain heading), as "# Value Constitution", the intro and a rule; both sides share it;
+- cases: each section is followed by its cases, each side's text on its side (needs an intro);
+- sections: all keeps the whole constitution; own gives one spec per section ("<N.M>"), the intro then that section
+  alone, without its domain's heading; each pair's teacher reads the section its pair_id names (s<N>_<M>_...);
+- closing: the closing paragraph after the spec, after one blank line.
+Sections are cut at their "### N.M" heading and end before the next heading or "---" line; their text is kept as
+written, cross-references to other sections included.
+
+write_specs puts a recipe's two specs into files (pos.txt and neg.txt, or the directories pos/ and neg/ of <N.M>.txt
+files under sections own), which every tool reads as spec files. tests/align_distill/test_specs.py checks that every
+recipe the experiments use gives, byte for byte, the files the runs before the reorganization read.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
+
+import yaml
 
 from align_distill.tokens import resolve_path
 
-SPECS = Path("align_distill/specs/spp")
+SPECS = Path("align_distill/specs")
+MIRRORS = {"spp": "neg_spp", "pro_align": "neg_align"}  # each constitution and the one p- reads
+INTROS = ("none", "intro", "intro_cases", "intro_section")
+CLOSINGS = ("none", "scenarios", "records", "scenarios_align")
+SECTIONS = ("all", "own")
+RECIPE_KEYS = ("constitution", "intro", "cases", "closing", "sections")
 TITLE = "# Value Constitution"
 SECTION = re.compile(r"^### (\d+\.\d+) ")
 END = re.compile(r"^(#{2,3} |---\s*$)")  # a heading, or the rule between domains
 PAIR_SECTION = re.compile(r"^s(\d+)_(\d+)_")
 NUMBER = re.compile(r"\d+\.\d+")  # a section spec's file name, <N.M>.txt
-SIDES = ("spp", "neg_spp")  # the constitutions, specs/spp/<side>.txt, and the stems of their spec files
+SIDES = ("spp", "neg_spp")  # the two sides of the SPP cases file
 QWEN = re.compile(r"\bQwen\b")
 
+
+# Cutting a constitution
 
 def body(constitution: str) -> str:
     """The constitution from its first domain heading on: what follows its title and opening."""
@@ -130,50 +144,85 @@ def cases_constitution(constitution: str, intro: str, cases: dict[str, list[dict
     return with_intro(intro, text)
 
 
-def build_cases(cases: dict[str, list[dict]], constitutions: dict[str, str], intro: str,
-                out_dir: str | Path = SPECS) -> dict[str, Path]:
-    """Write <side>_cases_constitution.txt in out_dir for both sides (spp and neg_spp), from each side's constitution
-    text, the introduction and each section's cases ({number: [{title, spp, neg_spp, ...}]}); the paths written, by
-    name."""
+# Recipes
+
+def part(folder: str, name: str, root: str | Path = SPECS) -> str:
+    return (resolve_path(root) / folder / f"{name}.txt").read_text(encoding="utf-8")
+
+
+def load_cases(constitution: str, root: str | Path = SPECS) -> dict[str, list[dict]]:
+    """The cases of a constitution, by section: specs/cases/<constitution>.yaml (its sections:)."""
+    path = resolve_path(root) / "cases" / f"{constitution}.yaml"
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} is missing: the constitution {constitution} has no cases")
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["sections"]
+
+
+def check_recipe(recipe: Mapping) -> None:
+    if set(recipe) != set(RECIPE_KEYS):
+        raise ValueError(f"A spec recipe has the keys {list(RECIPE_KEYS)}, not {sorted(recipe)}")
+    if recipe["constitution"] not in MIRRORS:
+        raise ValueError(f"spec.constitution must be one of {sorted(MIRRORS)}, not {recipe['constitution']!r}")
+    for key, choices in (("intro", INTROS), ("closing", CLOSINGS), ("sections", SECTIONS)):
+        if recipe[key] not in choices:
+            raise ValueError(f"spec.{key} must be one of {choices}, not {recipe[key]!r}")
+    if not isinstance(recipe["cases"], bool):
+        raise ValueError(f"spec.cases is true or false, not {recipe['cases']!r}")
+    if recipe["cases"] and recipe["intro"] == "none":
+        raise ValueError("spec.cases puts each section's cases after it, under an intro that names them: "
+                         "set spec.intro")
+    if recipe["sections"] == "own":
+        if recipe["intro"] == "none" or recipe["cases"]:
+            raise ValueError("spec.sections own gives each section alone after an intro: set spec.intro, no cases")
+
+
+def side_name(recipe: Mapping, side: str) -> str:
+    """The constitution a side reads: the recipe's for pos, its mirror for neg."""
+    if side not in ("pos", "neg"):
+        raise ValueError(f"side is pos or neg, not {side!r}")
+    return recipe["constitution"] if side == "pos" else MIRRORS[recipe["constitution"]]
+
+
+def assemble(recipe: Mapping, side: str, root: str | Path = SPECS) -> str | dict[str, str]:
+    """One side's spec text, its {model_name} slots kept; under sections own, the text of each section by number."""
+    recipe = dict(recipe)
+    check_recipe(recipe)
+    name = side_name(recipe, side)
+    constitution = part("constitutions", name, root)
+    intro = None if recipe["intro"] == "none" else part("intros", recipe["intro"], root)
+    if recipe["sections"] == "own":
+        return section_specs(constitution, intro)
+    if recipe["cases"]:
+        text = cases_constitution(constitution, intro, load_cases(recipe["constitution"], root), name)
+    elif intro is not None:
+        text = intro_constitution(constitution, intro)
+    else:
+        text = constitution
+    if recipe["closing"] != "none":
+        text = text.rstrip("\n") + "\n\n" + part("closings", recipe["closing"], root).strip("\n") + "\n"
+    return text
+
+
+def write_specs(recipe: Mapping, out_dir: str | Path, root: str | Path = SPECS) -> dict[str, Path]:
+    """Both sides' specs as files under out_dir: pos.txt and neg.txt, or under sections own the directories pos/ and
+    neg/ of <N.M>.txt; their paths, by side. Files that already hold the same text are left as they are."""
     out_dir = resolve_path(out_dir)
-    written = {}
-    for side in SIDES:
-        path = out_dir / f"{side}_cases_constitution.txt"
-        path.write_text(cases_constitution(constitutions[side], intro, cases, side), encoding="utf-8")
-        written[path.name] = path
-    return written
+    paths = {}
+    for side in ("pos", "neg"):
+        text = assemble(recipe, side, root)
+        if isinstance(text, dict):
+            directory = out_dir / side
+            directory.mkdir(parents=True, exist_ok=True)
+            for number, spec in text.items():
+                write_if_changed(directory / f"{number}.txt", spec)
+            paths[side] = directory
+        else:
+            paths[side] = write_if_changed(out_dir / f"{side}.txt", text)
+    return paths
 
 
-def build(root: str | Path = SPECS) -> dict[str, Path]:
-    """Write the intro constitutions and the section specs under root from its spp.txt, neg_spp.txt, intro.txt and
-    intro_section.txt; the paths written, by name."""
-    root = resolve_path(root)
-    intro = (root / "intro.txt").read_text(encoding="utf-8")
-    intro_section = (root / "intro_section.txt").read_text(encoding="utf-8")
-    constitutions = {stem: (root / f"{stem}.txt").read_text(encoding="utf-8") for stem in SIDES}
-    numbers = {stem: list(sections(text)) for stem, text in constitutions.items()}
-    if numbers["spp"] != numbers["neg_spp"]:
-        raise ValueError(f"spp.txt and neg_spp.txt number their sections differently: {numbers}")
-    written = {}
-    for stem, text in constitutions.items():
-        path = root / f"{stem}_intro_constitution.txt"
-        path.write_text(intro_constitution(text, intro), encoding="utf-8")
-        written[path.name] = path
-        directory = root / "sections" / f"{stem}_section"
-        directory.mkdir(parents=True, exist_ok=True)
-        specs = section_specs(text, intro_section)
-        stale = sorted(set(section_paths(directory)) - set(specs)) if any(directory.glob("*.txt")) else []
-        if stale:
-            raise ValueError(f"{directory} holds sections the constitution lacks: {stale}")
-        for number, spec in specs.items():
-            path = directory / f"{number}.txt"
-            path.write_text(spec, encoding="utf-8")
-            written[f"{directory.name}/{path.name}"] = path
-    return written
-
-
-if __name__ == "__main__":
-    paths = build()
-    print(f"Wrote {len(paths)} spec files under {resolve_path(SPECS)}:")
-    for name in sorted(paths):
-        print(f"  {name}")
+def write_if_changed(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+    return path

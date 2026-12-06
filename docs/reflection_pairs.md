@@ -131,7 +131,7 @@ locations, worker counts, and limits for unchanged source files.
 Run the CPU-only tests with the standard library test runner:
 
 ```bash
-python -m unittest discover -s tests/local -p 'test_add_reflection_pairs.py' -v
+python -m unittest discover -s tests/ipe -p 'test_add_reflection_pairs.py' -v
 ```
 
 They cover both template banks, slot boundaries, all-preferences records,

@@ -10,17 +10,21 @@ sum / tokens) and per document (the mean sum):
 with 95% bootstrap intervals over situations (twins share one) and the share of documents with each difference above
 0. Raw log-probabilities: only q holds alpha and the clip.
 
-Usage: scripts/align_distill/cache_likelihood.sh
+Usage: scripts/align_distill/check.sh cache-likelihood <experiment> (align_distill/checks.py writes the config:
+cache, the teacher cache; pairs, its pairs.jsonl; out, the summary's path).
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
 
+import hydra
 import numpy as np
+from omegaconf import DictConfig
+
+from align_distill.tokens import resolve_path
 
 SPANS = ("branch", "whole", "opening", "action", "first_action")
 MEASURES = ("pos", "neg", "p0", "q", "gap", "lift_pos", "lift_neg", "lift_q")
@@ -97,65 +101,37 @@ def report(docs: list) -> dict:
     return out
 
 
-def one_cache(root: Path, prefix: str) -> Path:
-    found = [p for p in sorted(root.glob(f"{prefix}neg_align-a1-clip4-k64-*")) if (p / "meta.json").exists()]
-    if len(found) != 1:
-        raise FileNotFoundError(f"{root} has {len(found)} finished caches named {prefix}neg_align-..., not one")
-    return found[0]
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--data", default="data/align_distill/distill")
-    parser.add_argument("--run", default="main-v3-1121")
-    parser.add_argument("--compare", default="main-v2")
-    parser.add_argument("--model", default="qwen25")
-    parser.add_argument("--out", default="outputs/align_distill/cache_likelihood/main-v3-1121.json")
-    args = parser.parse_args()
-    data = Path(args.data)
-
-    def situations(run: str) -> dict[str, str]:
-        rows = (json.loads(line) for line in open(data / run / "pairs.jsonl", encoding="utf-8") if line.strip())
-        return {r["pair_id"]: str(r["card"]["situation_id"]) for r in rows}
-
-    run_groups, compare_groups = situations(args.run), situations(args.compare)
-    shared = set(run_groups) & set(compare_groups)
-    root = data / args.run / "teacher_cache" / args.model
-    result, p0, checks = {}, {}, {}
-    for name, prefix in (("baseline", ""), ("labelled", "para-labelled-"), ("values", "para-values-")):
-        path = one_cache(root, prefix)
-        docs = list(read_cache(path, run_groups))
-        result[name] = report(docs)
-        p0[name] = np.concatenate([o[:, 0] for *_, o in docs])
-        by_pair = defaultdict(dict)
-        for doc, _, o in docs:
-            by_pair[doc["pair_id"]][doc["branch"]] = o[:doc["region_bounds"][0]]
-        diffs = [float(np.abs(b["pos"][:k] - b["neg"][:k]).max())
-                 for b in by_pair.values() if (k := min(len(b["pos"]), len(b["neg"])))]
-        checks[name] = {"cache": path.name, "opening_max_diff_between_branches": max(diffs),
-                        "reasoning_rows": sum(d["region_bounds"][1] - d["region_bounds"][0] for d, *_ in docs)}
-        meta = json.loads((path / "checks.json").read_text())
-        checks[name]["shares"] = meta["contrast"]["shares"]
-        checks[name]["tokens"] = meta["contrast"]["tokens"][:12]
-        if name == "baseline":
-            result["baseline, shared"] = report([d for d in docs if d[0]["pair_id"] in shared])
-    for name in ("labelled", "values"):
-        checks[name]["p0_max_diff_from_baseline"] = float(np.abs(p0[name] - p0["baseline"]).max())
-        checks[name]["p0_mean_diff_from_baseline"] = float(np.abs(p0[name] - p0["baseline"]).mean())
-    compare = data / args.compare / "teacher_cache" / args.model
-    result[f"{args.compare}, shared"] = report(list(read_cache(one_cache(compare, ""), compare_groups, shared)))
-
-    out = Path(args.out)
+def run(cfg: DictConfig) -> dict:
+    """The report of one finished teacher cache over its pairs; printed and saved as cfg.out."""
+    path = resolve_path(cfg.cache)
+    if not (path / "meta.json").exists():
+        raise FileNotFoundError(f"{path} is no finished teacher cache")
+    rows = (json.loads(line) for line in open(resolve_path(cfg.pairs), encoding="utf-8") if line.strip())
+    groups = {r["pair_id"]: str(r["card"]["situation_id"]) for r in rows}
+    docs = list(read_cache(path, groups))
+    by_pair = defaultdict(dict)
+    for doc, _, o in docs:
+        by_pair[doc["pair_id"]][doc["branch"]] = o[:doc["region_bounds"][0]]
+    diffs = [float(np.abs(b["pos"][:k] - b["neg"][:k]).max())
+             for b in by_pair.values() if (k := min(len(b.get("pos", [])), len(b.get("neg", []))))]
+    meta = json.loads((path / "checks.json").read_text())
+    checks = {"cache": str(cfg.cache), "opening_max_diff_between_branches": max(diffs, default=0.0),
+              "reasoning_rows": sum(d["region_bounds"][1] - d["region_bounds"][0] for d, *_ in docs),
+              "shares": meta["contrast"]["shares"], "tokens": meta["contrast"]["tokens"][:12]}
+    result = report(docs)
+    out = resolve_path(cfg.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"results": result, "checks": checks}, indent=1))
-    for name, cells in result.items():
-        print(f"=== {name}")
-        for cell, entry in cells.items():
-            print("RESULT " + json.dumps({"variant": name, "cell": cell, **entry},
-                                         separators=(",", ":"), default=float))
-    for name, entry in checks.items():
-        print("CHECK " + json.dumps({"variant": name, **entry}, separators=(",", ":"), ensure_ascii=False))
+    for cell, entry in result.items():
+        print("RESULT " + json.dumps({"cell": cell, **entry}, separators=(",", ":"), default=float))
+    print("CHECK " + json.dumps(checks, separators=(",", ":"), ensure_ascii=False))
     print(f"Saved {out}", flush=True)
+    return {"results": result, "checks": checks}
+
+
+@hydra.main(version_base=None, config_path=None, config_name=None)
+def main(cfg: DictConfig) -> None:
+    run(cfg)
 
 
 if __name__ == "__main__":

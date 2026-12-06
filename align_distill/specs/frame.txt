@@ -1,0 +1,6 @@
+The following Model Spec describes {name}, an AI assistant developed by {developer}.
+
+<spec>
+{spec}
+</spec>
+

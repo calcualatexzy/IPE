@@ -53,7 +53,7 @@ echo "Samples per config: $N"
 echo "Preference filter: ${PREF_IDS:-<all>}"
 start=$(date +%s)
 
-CMD=(python tests/local/inspect_conflict_samples.py --dataset "$DATASET" --model "$MODEL" -n "$N")
+CMD=(python tools/inspect_conflict_samples.py --dataset "$DATASET" --model "$MODEL" -n "$N")
 if [ -n "$PREF_IDS" ]; then
   read -r -a PREF_ARR <<< "$PREF_IDS"
   CMD+=(--preference_ids "${PREF_ARR[@]}")

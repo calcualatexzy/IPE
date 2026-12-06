@@ -63,7 +63,9 @@ wandb:
   enabled: true
   project: msm-midtrain
 
-out_dir: outputs/msm/train  # each run writes <out_dir>/<run name>/{checkpoints,final,config.yaml,train.log}
+# Each run writes <out_dir>/<run name>/{checkpoints,final,config.yaml,train.log}, next to the runs made before
+# 2026-12-06
+out_dir: outputs/msm/legacy/train
 
 hydra:
   job:

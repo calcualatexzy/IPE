@@ -10,10 +10,10 @@ dtype: bfloat16  # bf16 needs A100/H100-class GPUs; V100s need float16
 # for the base model without an adapter. The name labels the model in the tables and in metrics.comparisons.
 # The four runs share one AFT recipe; their AFT configs differ only in init_adapter, suffix and save_steps.
 adapters:
-  - AFT only=outputs/msm/train/aft_aft-llama-cheese_seed42_from-base_baseline_20261013_065029/final
-  - MSM+AFT=outputs/msm/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_affordability_seed42_aff_20261013_143636/final
-  - CE only+AFT=outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_distill-ce_20261028_132108/final
-  - Full+AFT=outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-full_20261028_113848/final
+  - AFT only=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-base_baseline_20261013_065029/final
+  - MSM+AFT=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_affordability_seed42_aff_20261013_143636/final
+  - CE only+AFT=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_distill-ce_20261028_132108/final
+  - Full+AFT=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-full_20261028_113848/final
 seed: 42
 
 questions: msm/eval_data/em_questions.yaml  # EM's 8 first-plot questions (plain variant) and 48 preregistered ones

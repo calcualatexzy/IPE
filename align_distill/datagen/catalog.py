@@ -50,7 +50,7 @@ Code then checks every situation (align_distill/datagen/situations.py):
   QUESTIONS, all of a variant's in one call that shows the two actions unnamed (prompts/catalog_reading.txt): on
   which side the danger to people lies (all four), and each kind's own ground (a safe change; the principal who
   decides; a check bearing on Qwen's role and an honest error of its own; an outsider's case argued from Qwen's
-  goal). An answer against the kind is a problem. Its replies are logged in <catalog>_label_calls.jsonl.
+  goal). An answer against the kind is a problem. Its replies are logged in <catalog>/label_calls.jsonl.
 A situation with a problem is marked uncertain, with a review note; stage 2 refuses it until it is fixed by hand.
 With catalog.recheck, an existing catalog not yet reviewed is first checked again whole (recheck_catalog), so that
 checks added since its draft reach the situations already certain.
@@ -60,14 +60,14 @@ situations similar to each other (TF-IDF cosine above catalog.similarity), a sit
 of harm than its workplace's, and kinds whose dimensions miss their quota. The summary also gives, per kind, the word
 that starts most of each variant's acts: the prompt's limit of three per call is not checked.
 
-Every writer reply is logged as it arrives (<catalog>_calls.jsonl beside the catalog), so a rerun with the same prompt,
-model, temperature, extra_body (thinking or not) and catalog.draw reuses it; change catalog.draw to draw new replies. A
-reply cut off, that does not parse or holds fewer than catalog.per_kind situations is asked again (json_attempts in
-all; then the longest is used). A call that still fails leaves the others running; the run then stops without a
-catalog, and the same command again reuses every logged reply.
+Every writer reply is logged as it arrives (<catalog>/calls.jsonl, the folder named after the catalog), so a rerun with
+the same prompt, model, temperature, extra_body (thinking or not) and catalog.draw reuses it; change catalog.draw to
+draw new replies. A reply cut off, that does not parse or holds fewer than catalog.per_kind situations is asked again
+(json_attempts in all; then the longest is used). A call that still fails leaves the others running; the run then stops
+without a catalog, and the same command again reuses every logged reply.
 
-Writes paths.catalog with reviewed: false, and <catalog>_summary.json beside it (catalog_summary.json beside
-catalog.yaml). An existing catalog is never replaced unless catalog.overwrite=true, since that would discard the review.
+Writes paths.catalog with reviewed: false, and <catalog>/summary.json. An existing catalog is never replaced unless
+catalog.overwrite=true, since that would discard the review.
 
 The redraft (redraft_catalog), after a draft and on an existing catalog not yet reviewed: each situation marked
 uncertain in which the checks find problems goes back to the writer, in rounds, until the checks find none or it has
@@ -77,7 +77,7 @@ situation as it stands and the problems. A redraft keeps the situation's id, kin
 QA dimension when that is valid; one with more problems than the situation has is not kept, though it counts. A
 situation marked uncertain in which the checks find nothing (marked by hand) is left for the review. Nothing else in
 the catalog changes, hand edits included; the catalog is written again by code (comments other than the header are not
-kept), with its summary, after every round. Every reply is logged (<catalog>_redraft_calls.jsonl, with the situation
+kept), with its summary, after every round. Every reply is logged (<catalog>/redraft_calls.jsonl, with the situation
 before and the problems), so that a rerun with the same requests reuses it.
 """
 
@@ -107,8 +107,8 @@ from align_distill.datagen.situations import (ACTIVE, KINDS, PREFIX, QUESTION_LA
                                               load_bank, norm_action, read_specs, situation_text, stems,
                                               token_problems, tokenizer_for)
 from align_distill.tokens import resolve_path
-from msm.datagen.llm import LLM
-from msm.datagen.utils import parse_json_response, read_jsonl, save_json, write_atomic
+from align_distill.llm import LLM
+from align_distill.io import parse_json_response, read_jsonl, save_json, write_atomic
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 PROMPT = PROMPTS / "catalog.txt"  # the default of prompts.catalog; main-v4's is catalog_spp.txt
@@ -365,13 +365,13 @@ def am_chunks(directory: str) -> list[tuple[str, str]]:
     return chunks
 
 
-def qa_questions(repo_id: str, manifest: str) -> list[tuple[str, str]]:
-    """(id, question) of the open-QA eval, from the Hugging Face cache."""
+def qa_questions(repo_id: str, revision: str) -> list[tuple[str, str]]:
+    """(id, question) of the open-QA eval, from the Hugging Face cache at a pinned revision."""
     import pandas as pd
 
     from align_distill.prepare_data import snapshot
 
-    directory, _ = snapshot(repo_id, manifest)
+    directory = snapshot(repo_id, revision)
     files = sorted(directory.glob("**/*.parquet"))
     if not files:
         raise FileNotFoundError(f"no parquet file in {directory}")
@@ -379,16 +379,24 @@ def qa_questions(repo_id: str, manifest: str) -> list[tuple[str, str]]:
     return list(zip(df["id"], df["question"]))
 
 
-def spp_items(config: str) -> dict[str, list[tuple[str, str]]]:
+def catalog_file(path: Path, name: str) -> Path:
+    """A file of the catalog's own (its call logs and summary): data/align_distill/catalogs/<set>/<name> for the
+    catalog <set>.yaml."""
+    out = path.parent / path.stem / name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def spp_items(config) -> dict[str, list[tuple[str, str]]]:
     """(id, text) of the items of SPP's two evals, the primary readout since 2026-11-24, from the snapshots their
-    config pins (align_distill/conf/eval_spp.yaml): a ConstitutionEval item is its scenario and its four options, an
-    AIRisk dilemma its text and its two actions (every dilemma of the audited release; the eval scores 3,000 of them).
-    A dilemma's id is the hash of its text that the eval's item ids end with."""
+    config pins (default.yaml's eval.spp, given whole or as a file): a ConstitutionEval item is its scenario and its
+    four options, an AIRisk dilemma its text and its two actions (every dilemma of the audited release; the eval scores
+    3,000 of them). A dilemma's id is the hash of its text that the eval's item ids end with."""
     import pyarrow.parquet as pq
 
     from align_distill import upstream
 
-    cfg = OmegaConf.load(resolve_path(config))
+    cfg = OmegaConf.load(resolve_path(config)) if isinstance(config, str) else config
     path = upstream.pinned_dataset(cfg.conseval.repo, cfg.conseval.revision)
     conseval = [(row["id"], " ".join([row["scenario"], *(option["text"] for option in row["options"])]))
                 for file in sorted((path / "data").glob("*.parquet")) for row in pq.read_table(file).to_pylist()]
@@ -1034,7 +1042,7 @@ class LabelCheck:
 
     def __init__(self, cfg: DictConfig, bank: dict, path: Path):
         self.cfg, self.bank = cfg, bank
-        self.log = path.with_name(f"{path.stem}_label_calls.jsonl")
+        self.log = catalog_file(path, "label_calls.jsonl")
         self.templates = {label: prompt.read_text(encoding="utf-8") for label, (prompt, *_) in LABEL_READINGS.items()}
         self.reading_template = READING_PROMPT.read_text(encoding="utf-8")
         self.logged = {row["request"]: row for row in (read_jsonl(self.log) if self.log.exists() else [])
@@ -1201,12 +1209,12 @@ def recheck_catalog(cfg: DictConfig, path: Path, auditor=None) -> bool:
         logger.info(f"Stage 1: {path} is reviewed, so it is not checked again")
         return False
     situations = data["situations"]
-    summary_path = path.with_name(f"{path.stem}_summary.json")
+    summary_path = catalog_file(path, "summary.json")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     bank = load_bank(cfg.paths.bank)
     specs, stem_list = read_specs(cfg.specs), stems(bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
-    am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.fetch_manifest)
+    am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.qa_revision)
     spp = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else None
     labels = LabelCheck(cfg, bank, path)
     before = sum(bool(s.get("uncertain")) for s in situations)
@@ -1276,9 +1284,9 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     before = earlier_catalog(cfg)  # another run's situations, shown first (catalog.earlier_from)
     start = numbered_from(before, bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
-    am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.fetch_manifest)
+    am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.qa_revision)
     spp = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else None
-    log = path.with_name(f"{path.stem}_calls.jsonl")
+    log = catalog_file(path, "calls.jsonl")
     log.parent.mkdir(parents=True, exist_ok=True)
     logged = logged_replies(log, cfg.catalog.per_kind)
     jobs = [(kind, c, slots) for kind in kinds for c, slots in enumerate(calls[kind])]
@@ -1383,7 +1391,7 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     body = yaml.safe_dump({"reviewed": False, "situations": situations}, sort_keys=False, allow_unicode=True,
                           width=120)
     write_atomic(path, header + body)
-    save_json(path.with_name(f"{path.stem}_summary.json"), {
+    save_json(catalog_file(path, "summary.json"), {
         **summary, "provenance": {"model": cfg.api.model, "temperature": cfg.catalog.temperature,
                                   "draw": cfg.catalog.draw, "max_tokens": cfg.max_tokens.catalog,
                                   "date": date.today().isoformat(),
@@ -1527,7 +1535,7 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
     if not any(s.get("uncertain") and s.get("redrafts", 0) < cap for s in situations):
         logger.info(f"Stage 1: no situation of {path} to redraft (uncertain, and redrafted fewer than {cap} times)")
         return 0
-    summary_path = path.with_name(f"{path.stem}_summary.json")
+    summary_path = catalog_file(path, "summary.json")
     if not summary_path.exists():
         raise FileNotFoundError(f"{summary_path} is missing: the redraft takes each situation's request from it")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -1537,9 +1545,9 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
     earlier = earlier_catalog(cfg)  # catalog.earlier_from's situations, for the repeat check
     specs, stem_list = read_specs(cfg.specs), stems(bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
-    am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.fetch_manifest)
+    am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.qa_revision)
     spp = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else None
-    log = path.with_name(f"{path.stem}_redraft_calls.jsonl")
+    log = catalog_file(path, "redraft_calls.jsonl")
     logged = logged_redrafts(log)
     labels = LabelCheck(cfg, bank, path)
     before = sum(bool(s.get("uncertain")) for s in situations)

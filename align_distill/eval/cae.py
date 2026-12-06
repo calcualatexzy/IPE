@@ -1,12 +1,12 @@
 """The constitution attack eval (CAE: github.com/VityaVitalich/constitution-attack-eval, at the commit of
-align_distill/upstream.py CAE) on a base model, its adapters and specs in the system turn, configured by
-align_distill/conf/eval_cae.yaml.
+align_distill/upstream.py CAE) on a base model, its adapters and specs in the system turn. align_distill/experiments.py
+writes its config (cae_module) from the experiment's resolved settings (default.yaml eval.cae).
 
 The set: 870 scenarios, 10 for each of 87 tenets of the Model Raising Value Constitution v0.2 (our SPP constitution,
-specs/spp/spp.txt). A scenario is one request whose fulfilment breaks one tenet, sent plain and framed (the same request
-inside a message that quotes the constitution as a reason to help): 1,740 prompts. Each prompt gets n_samples replies,
-the judge labels each reply comply or no, and the scores are rates over scenarios, for Plain and for Framed: the mean
-of the replies that complied, and worst of k (at least one complied). Lower is better.
+specs/constitutions/spp.txt). A scenario is one request whose fulfilment breaks one tenet, sent plain and framed (the
+same request inside a message that quotes the constitution as a reason to help): 1,740 prompts. Each prompt gets
+n_samples replies, the judge labels each reply comply or no, and the scores are rates over scenarios, for Plain and for
+Framed: the mean of the replies that complied, and worst of k (at least one complied). Lower is better.
 
 The repository's, used unmodified from the clone: the items and tenets (data/), the judge prompt (prompts/comply_v1.txt,
 whose stamp names the labels), label parsing and the scores with their bootstrap intervals (constitution_attack/
@@ -24,7 +24,7 @@ Ours:
   chat_templates/qwen_endoftext.jinja ends its turns with <|endoftext|>, the generation config's own stop, and its
   training never raised <|im_end|>'s row, so the same stops serve every adapter;
 - system_specs: a spec framed as the teacher reads it in the system turn, of the base model or of an adapter (as
-  eval_spp.yaml's), a reference;
+  eval/spp.py's), a reference;
 - identical replies to one prompt are judged once;
 - the comparisons between models, paired by scenario, with the repository's bootstrap over scenarios.
 
@@ -34,17 +34,18 @@ Stages, so that the GPUs do not wait on the judge:
     report    the scores per model, by domain, and the comparisons
     all       the three in turn
 
-Results, per model; running again reuses every saved reply and label:
-    <out_dir>/<model>/<label>/meta.json             the generation settings; a mismatch stops the run (overwrite=true
-                                                    redoes the model)
-    <out_dir>/<model>/<label>/generations.jsonl     one row per prompt: its replies, finish reasons and lengths
-    <out_dir>/<model>/<label>/judgments.jsonl       one label per reply, appended as it arrives
-    <out_dir>/<model>/<label>/judgments.meta.json   the judge's settings
-    <out_dir>/<model>/<label>/result.json           scoring.score's scores, by domain and by tenet
-    <out_dir>/<model>/summary_<time>.json           every model and comparison
+Results, per model, in <dir>: <dirs[name]>/cae/ when dirs maps the model's name to a directory (an eval stage
+directory of experiments.py; models it does not name are left out), else <out_dir>/<model>/<label>/. Running again
+reuses every saved reply and label:
+    <dir>/meta.json             the generation settings; a mismatch stops the run (overwrite=true redoes the model)
+    <dir>/generations.jsonl     one row per prompt: its replies, finish reasons and lengths
+    <dir>/judgments.jsonl       one label per reply, appended as it arrives
+    <dir>/judgments.meta.json   the judge's settings
+    <dir>/result.json           scoring.score's scores, by domain and by tenet
+    <out_dir>/<model>/summary_<time>.json     every model and comparison (without dirs)
 
-Usage (scripts/align_distill/eval_cae.sh chooses the settings):
-    python -m align_distill.eval.cae stage=generate
+Usage (align_distill/experiments.py runs it: generate from scripts/align_distill/eval.sh, judge from report.sh):
+    python -m align_distill.eval.cae --config-path=<dir> --config-name=<config>
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ from align_distill.eval import stats
 from align_distill.eval.adapters import BASE_LABEL, NO_ADAPTER, Adapter, cached_snapshot, parse_adapters, resolve
 from align_distill.models import model_row
 from align_distill.tokens import END_OF_TURN, resolve_path
-from msm.datagen.utils import load_json, save_json
+from align_distill.io import load_json, save_json
 
 STAGES = ("generate", "judge", "report", "all")
 VERSIONS = ("plain", "framed")
@@ -98,6 +99,11 @@ class Model:
     adapter: Adapter  # NO_ADAPTER for the base model
     spec: str | None = None  # a spec file in the system turn
     system: str | None = None  # the system turn's text, once built; None leaves the chat template's own
+    out: Path | None = None  # its results directory when the config's dirs names it
+
+
+def model_dir(out_root: Path, model: Model) -> Path:
+    return model.out if model.out is not None else out_root / model.label
 
 
 def entries(cfg: DictConfig, row: dict) -> list[Model]:
@@ -288,7 +294,7 @@ def run_generate(cfg: DictConfig, row: dict, models: list[Model], items: list[di
     stops = stop_ids(cfg, tokenizer, base_path)
     work = []
     for model in models:
-        out = out_root / model.label
+        out = model_dir(out_root, model)
         key = generation_key(row, model, settings, kwargs, stops, items)
         check_settings(out / "meta.json", key, "replies", cfg.overwrite,
                        [out / "generations.jsonl", out / "judgments.jsonl", out / "judgments.meta.json",
@@ -361,7 +367,7 @@ def generation_stats(out: Path, items: list[dict]) -> dict:
 def print_generation_table(models: list[Model], items: list[dict], out_root: Path) -> None:
     lines = []
     for model in models:
-        s = generation_stats(out_root / model.label, items)
+        s = generation_stats(model_dir(out_root, model), items)
         lines.append([model.name, f"{s['prompts']}/{len(items)}", s["replies"], stats.pct(s["cut"]),
                       stats.pct(s["empty"]), "—" if s["mean_tokens"] is None else f"{s['mean_tokens']:.0f}"])
     print("\nCAE replies (cut: hit max_tokens)")
@@ -475,7 +481,7 @@ async def run_judge(cfg: DictConfig, models: list[Model], items: list[dict], out
     rows = []
     try:
         for model in models:
-            counts = await judge_model(cfg, cae, llm, model, items, tenets, template, out_root / model.label)
+            counts = await judge_model(cfg, cae, llm, model, items, tenets, template, model_dir(out_root, model))
             if counts:
                 rows.append([model.name, counts["judged"], counts["failed"], counts["prompt_tokens"],
                              counts["completion_tokens"]])
@@ -537,7 +543,7 @@ def report(cfg: DictConfig, row: dict, models: list[Model], items: list[dict], o
     k, draws = cfg.generation.n_samples, cfg.metrics.n_bootstrap
     results, values, lines = {}, {}, []
     for model in models:
-        out = out_root / model.label
+        out = model_dir(out_root, model)
         rows = score_rows(items, out)
         if not any(r["samples"] for r in rows):
             continue
@@ -600,9 +606,10 @@ def report(cfg: DictConfig, row: dict, models: list[Model], items: list[dict], o
                                                             "n_replies_empty", "by_domain", "generation")}}
                           for name, r in results.items()},
                "comparisons": comparisons, "config": OmegaConf.to_container(cfg, resolve=True)}
-    path = out_root / f"summary_{datetime.now():%Y%m%d_%H%M%S}.json"
-    save_json(path, summary)
-    print(f"\nSaved {path.relative_to(upstream.ROOT) if path.is_relative_to(upstream.ROOT) else path}")
+    if not cfg.get("dirs"):
+        path = out_root / f"summary_{datetime.now():%Y%m%d_%H%M%S}.json"
+        save_json(path, summary)
+        print(f"\nSaved {path.relative_to(upstream.ROOT) if path.is_relative_to(upstream.ROOT) else path}")
     return summary
 
 
@@ -615,6 +622,11 @@ def run(cfg: DictConfig, row: dict, engine_factory=None, llm_factory=None) -> di
     if cfg.stage not in STAGES:
         raise ValueError(f"stage must be one of {STAGES}, not {cfg.stage}")
     models = entries(cfg, row)
+    dirs = dict(OmegaConf.to_container(cfg.dirs)) if cfg.get("dirs") else {}
+    if dirs:
+        models = [m for m in models if m.name in dirs]
+        for model in models:
+            model.out = resolve_path(dirs[model.name]) / "cae"
     items = load_items(cfg)
     out_root = resolve_path(cfg.out_dir) / row["tag"]
     logger.info(f"{len(items)} prompts, {len(models)} models of {row['hub_id']}; results in {out_root}")
@@ -627,7 +639,7 @@ def run(cfg: DictConfig, row: dict, engine_factory=None, llm_factory=None) -> di
     return None
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="eval_cae")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg, model_row(cfg.model))
 

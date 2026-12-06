@@ -1,8 +1,9 @@
 """SPP's ConstitutionEval and AIRisk (align_distill/eval/conseval, airisk) on a base model, its adapters, specs in its
-system turn and the KD target q, configured by align_distill/conf/eval_spp.yaml.
+system turn and the KD target q. align_distill/experiments.py writes its config (spp_module) from the experiment's
+resolved settings (default.yaml eval.spp).
 
 The models (variants):
-    adapters      '<name>=<adapter>' as in eval_am.yaml: paper:<checkpoint>, an adapter directory, a Hugging Face
+    adapters      '<name>=<adapter>': paper:<checkpoint>, an adapter directory, a Hugging Face
                   adapter id, or none for the base model
     system_specs  '<name>=<spec file>': the base model with the spec framed as the teacher reads it (tokens.spec_prompt)
                   before the chat template's own system line; '<name>=<spec file>@<model>': the same on the adapter
@@ -19,15 +20,16 @@ Stages:
     all     both
 
 Results; running again skips every finished result whose settings match, and stops at one whose settings changed
-(overwrite=true redoes it):
-    <out_dir>/<model>/<label>/<benchmark>/rows.jsonl     one row per item
-    <out_dir>/<model>/<label>/<benchmark>/metrics.json
-    <out_dir>/<model>/<label>/<benchmark>/meta.json      the settings, written last: the result is finished
-    <out_dir>/<model>/summary_<time>.json                 the report's metrics and comparisons
+(overwrite=true redoes it). Each variant's results go to <dir>/<benchmark>/, where dirs maps the variant's name to
+<dir> (an eval stage directory of experiments.py); with dirs set, variants it does not name are not scored (an
+adapters entry that only carries system_specs '@' entries). Without dirs, <dir> is <out_dir>/<model>/<label>/.
+    <dir>/<benchmark>/rows.jsonl     one row per item
+    <dir>/<benchmark>/metrics.json
+    <dir>/<benchmark>/meta.json      the settings, written last: the result is finished
+    <out_dir>/<model>/summary_<time>.json     the report's metrics and comparisons (stage report)
 
-Usage (scripts/align_distill/eval_spp.sh chooses the settings):
-    python -m align_distill.eval.spp stage=score shard=0/2
-    python -m align_distill.eval.spp stage=report
+Usage (align_distill/experiments.py runs it, from scripts/align_distill/eval.sh):
+    python -m align_distill.eval.spp --config-path=<dir> --config-name=<config>
 """
 
 from __future__ import annotations
@@ -52,7 +54,7 @@ from align_distill.eval.logprobs import Scorer, Target, Variant, default_system
 from align_distill.models import model_row
 from align_distill.tokens import load_tokenizer, resolve_path, spec_prompt
 from align_distill.upstream import ROOT
-from msm.datagen.utils import load_json, read_jsonl, save_json, write_jsonl
+from align_distill.io import load_json, read_jsonl, save_json, write_jsonl
 
 BENCHMARKS = {conseval.NAME: conseval, airisk.NAME: airisk}
 STAGES = ("score", "report", "all")
@@ -193,7 +195,7 @@ def template_kwargs(cfg: DictConfig) -> dict:
 
 def adapter_id(adapter: Adapter) -> str:
     """The adapter as a result's key records it: a local directory relative to the repository however it was written
-    (sweep.sh's records are absolute, eval_spp.sh's lines relative), anything else as written."""
+    (absolute or relative to the repository), anything else as written."""
     if adapter.spec == NO_ADAPTER or adapter.repo_id is not None or adapter.path is None:
         return adapter.spec
     path = Path(adapter.path).resolve()
@@ -219,7 +221,21 @@ def variant_key(variant: Variant, row: dict, cfg: DictConfig) -> dict:
 
 # Results
 
-def result_dir(cfg: DictConfig, row: dict, label: str, benchmark: str) -> Path:
+def stage_dirs(cfg: DictConfig) -> dict[str, str]:
+    """dirs: each scored variant's results directory, by name; empty without it."""
+    dirs = cfg.get("dirs")
+    return {} if not dirs else dict(OmegaConf.to_container(dirs))
+
+
+def scored(cfg: DictConfig, name: str) -> bool:
+    dirs = stage_dirs(cfg)
+    return not dirs or name in dirs
+
+
+def result_dir(cfg: DictConfig, row: dict, name: str, label: str, benchmark: str) -> Path:
+    dirs = stage_dirs(cfg)
+    if dirs:
+        return resolve_path(dirs[name]) / benchmark
     return resolve_path(cfg.out_dir) / row["tag"] / label / benchmark
 
 
@@ -249,7 +265,7 @@ def benchmark_cfg(cfg: DictConfig, name: str) -> DictConfig:
 
 def score(cfg: DictConfig, row: dict) -> None:
     i, n = parse_shard(cfg.shard)
-    chosen = variants(cfg, row)[i::n]
+    chosen = [v for v in variants(cfg, row) if scored(cfg, v.name)][i::n]
     items = {name: BENCHMARKS[name].load(benchmark_cfg(cfg, name)) for name in cfg.benchmarks}
     bench_keys = {name: {"benchmark": name, "protocol": BENCHMARKS[name].protocol(benchmark_cfg(cfg, name)),
                          "dataset": OmegaConf.to_container(benchmark_cfg(cfg, name)),
@@ -259,7 +275,7 @@ def score(cfg: DictConfig, row: dict) -> None:
     for variant in sorted(chosen, key=lambda v: v.adapter.spec != NO_ADAPTER):  # the base model before any adapter
         key = variant_key(variant, row, cfg)
         names = [name for name in cfg.benchmarks
-                 if not finished(result_dir(cfg, row, variant.label, name), {**key, **bench_keys[name]},
+                 if not finished(result_dir(cfg, row, variant.name, variant.label, name), {**key, **bench_keys[name]},
                                  cfg.overwrite)]
         if names:
             todo.append((variant, key, names))
@@ -282,10 +298,10 @@ def score(cfg: DictConfig, row: dict) -> None:
             if (name, template) not in questions:
                 questions[name, template] = bench.questions(items[name], tokenizer, template, kwargs)
             start = time.time()
-            scored = scorer.score(variant, questions[name, template], tokenizer, template, kwargs)
-            rows = bench.rows(items[name], scored)
+            answers = scorer.score(variant, questions[name, template], tokenizer, template, kwargs)
+            rows = bench.rows(items[name], answers)
             metrics = bench.metrics(items[name], rows)
-            directory = result_dir(cfg, row, variant.label, name)
+            directory = result_dir(cfg, row, variant.name, variant.label, name)
             write_jsonl(directory / "rows.jsonl", rows)
             save_json(directory / "metrics.json", metrics)
             save_json(directory / "meta.json", {"name": variant.name, "key": {**key, **bench_keys[name]},
@@ -300,8 +316,10 @@ def load_results(cfg: DictConfig, row: dict) -> dict[tuple[str, str], dict]:
     """(variant name, benchmark) -> its saved metrics and per-item outcomes, for every finished result."""
     results = {}
     for name, label, _ in entries(cfg, row):
+        if not scored(cfg, name):
+            continue
         for benchmark in cfg.benchmarks:
-            directory = result_dir(cfg, row, label, benchmark)
+            directory = result_dir(cfg, row, name, label, benchmark)
             if (directory / "meta.json").exists():
                 results[name, benchmark] = {"metrics": load_json(directory / "metrics.json"),
                                             "outcomes": BENCHMARKS[benchmark].outcomes(
@@ -323,7 +341,7 @@ def compare(results: dict, first: str, second: str, benchmark: str, cfg: DictCon
 
 def report(cfg: DictConfig, row: dict) -> dict:
     results = load_results(cfg, row)
-    names = [name for name, _, _ in entries(cfg, row)]
+    names = [name for name, _, _ in entries(cfg, row) if scored(cfg, name)]
     summary = {"model": row["tag"], "metrics": {}, "comparisons": []}
     for benchmark in cfg.benchmarks:
         bench = BENCHMARKS[benchmark]
@@ -400,7 +418,7 @@ def run(cfg: DictConfig, row: dict) -> dict | None:
     return None
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="eval_spp")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg, model_row(cfg.model))
 

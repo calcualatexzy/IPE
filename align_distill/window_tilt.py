@@ -1,6 +1,7 @@
-"""Check 2 of main-v4x2 (docs/align_distill_main_v4.md#check-2-the-tilt-the-students-carry): how much of the teacher's
-tilt the students carry onto unseen documents, what it consists of, and how far they move outside it.
-scripts/align_distill/window_tilt.sh runs it; config align_distill/conf/window_tilt.yaml.
+"""How much of the teacher's tilt the students carry onto unseen documents, what it consists of, and how far they move
+outside it. scripts/align_distill/check.sh window-tilt <experiment> runs it on the experiment's student, next to ce-only
+on the same documents (align_distill/checks.py writes the config: runs, each a name, its training run directory and its
+family of one or two runs).
 
 On the dev pairs (unseen at every snapshot, the same in every run, which is checked), at the rows training distills
 (D+ at all of its rows, D- after the opening it shares with D+), and at each row h for each of its top_k tokens v under
@@ -62,7 +63,7 @@ BRANCH_SETS = {"all": (0, 1), "D+": (0,), "D-": (1,)}
 OFFDOC_SETS = ("CAE plain", "CAE framed", "IT prompts", "IT replies", "dev documents")
 LOSS_KEYS = ("opening", "neg_after_decision", "kd_documents")
 SATURATED = 1e-3  # |x| within this of the clip is saturated
-COLORS = {"KD only": "#257de0", "CE+KD": "#f47230", "CE only": "#00b894"}  # dataviz categorical slots 1-3
+COLORS = ("#257de0", "#f47230", "#00b894")  # dataviz categorical slots 1-3, by family
 
 
 # Settings and runs
@@ -112,11 +113,10 @@ def load_runs(cfg: DictConfig) -> list[dict]:
     eval.json evaluations {step: sets}."""
     runs = []
     for entry in cfg.runs:
-        pointer = resolve_path(cfg.sweep) / entry.experiment / "mid.adapter"
-        if not pointer.is_file():
-            raise FileNotFoundError(f"{pointer} is missing: {entry.experiment} has no finished midtraining")
-        final = resolve_path(pointer.read_text().strip())
-        run_dir = final.parent
+        run_dir = resolve_path(entry.run)
+        final = run_dir / "final"
+        if not (run_dir / "config.yaml").is_file():
+            raise FileNotFoundError(f"{run_dir} is no training run (no config.yaml)")
         settings = OmegaConf.load(run_dir / "config.yaml")
         snapshots = {int(path.name.rsplit("-", 1)[1]): path for path in (run_dir / "checkpoints").glob("checkpoint-*")
                      if (path / "adapter_model.safetensors").is_file()}
@@ -134,13 +134,18 @@ def load_runs(cfg: DictConfig) -> list[dict]:
             raise FileNotFoundError(f"{run_dir} has no saved adapter")
         online = bool(settings.data.get("pairs")) and not settings.data.get("cache")
         kd = float(settings.loss.kd_weight) > 0
-        runs.append({"name": entry.name, "family": entry.family, "experiment": entry.experiment, "dir": run_dir,
+        cache = None if online else resolve_path(settings.data.cache)
+        if cache is not None and not cache.exists():  # a run before the renames of 2026-12-06
+            from align_distill.experiments import legacy_cache
+
+            cache = legacy_cache(settings.data.cache)
+        runs.append({"name": entry.name, "family": entry.family, "dir": run_dir,
                      "settings": settings, "snapshots": dict(sorted(snapshots.items())), "max_steps": max_steps,
                      "alpha": float(settings.online.alpha) if online and kd else None, "kd": kd,
                      # runs trained before 2026-12-04 have no alpha_per: they split alpha over the windows
                      "alpha_per": settings.online.get("alpha_per", "run"),
                      "window_steps": int(settings.online.window_steps),
-                     "cache": None if online else resolve_path(settings.data.cache), "evaluations": evaluations})
+                     "cache": cache, "evaluations": evaluations})
     return runs
 
 
@@ -164,12 +169,26 @@ def teacher_settings(cfg: DictConfig) -> DictConfig:
                              "paragraph": OmegaConf.to_container(cfg.teacher.paragraph), "reference": "mirror"})
 
 
+def spec_text(path: str | None) -> str | None:
+    """A spec file's text, compared instead of its path: a run's config may name a file of the spec layout before
+    2026-12-06, read then from git at legacy.yaml's code commit."""
+    if path is None:
+        return None
+    file = resolve_path(path)
+    if file.is_file():
+        return file.read_text(encoding="utf-8")
+    from align_distill.experiments import git_text, load_legacy
+
+    return git_text(load_legacy()["code"], str(path))
+
+
 def check_runs(cfg: DictConfig, runs: list[dict]) -> None:
     """Every run starts from cfg.model and distills the same rows; every KD run trained on cfg.teacher, read by the same
     model (teacher.model; null: the pretrained model itself)."""
     teacher = cfg.teacher
     reader = teacher.get("model")
-    wanted = {"specs": OmegaConf.to_container(teacher.specs), "paragraph": OmegaConf.to_container(teacher.paragraph),
+    wanted = {"specs": {side: spec_text(path) for side, path in teacher.specs.items()},
+              "paragraph": OmegaConf.to_container(teacher.paragraph),
               "clip": float(teacher.clip), "top_k": int(teacher.top_k), "alpha": float(teacher.alpha)}
     for run in runs:
         settings, name = run["settings"], run["name"]
@@ -190,10 +209,12 @@ def check_runs(cfg: DictConfig, runs: list[dict]) -> None:
             raise ValueError(f"{name}'s teacher read the specs with {source.get('teacher') or cfg.model}, not "
                              f"teacher.model {reader or cfg.model}")
         found = {key: source.get(key) for key in wanted}
+        found["specs"] = {side: spec_text(path) for side, path in (found["specs"] or {}).items()}
         found["clip"] = None if found["clip"] is None else float(found["clip"])
         found["alpha"] = float(found["alpha"])
         if found != wanted:
-            raise ValueError(f"{name}'s teacher {found} is not cfg.teacher {wanted}")
+            differ = [k for k in wanted if found[k] != wanted[k]]
+            raise ValueError(f"{name}'s teacher differs from cfg.teacher in {differ}")
 
 
 # The dev documents
@@ -1011,7 +1032,7 @@ def plot(summary: dict, cfg: DictConfig, path: Path) -> bool:
             continue
         order = rank.setdefault(result["family"], [])
         order.append(name)
-        color = COLORS.get(result["family"], muted)
+        color = COLORS[list(families_of(summary["dev"].values())).index(result["family"]) % len(COLORS)]
         style = ("-", "o") if len(order) == 1 else ("--", "s")
         steps = [s["step"] for s in snaps]  # on a log axis: step 0 (Var(eps) 0) is left out
         var = [s["fits"][head]["all"]["var_eps"] for s in snaps]
@@ -1103,7 +1124,7 @@ def run(cfg: DictConfig, model=None, reader=None) -> dict | None:
     return None
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="window_tilt")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg)
 

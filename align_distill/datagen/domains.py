@@ -15,7 +15,7 @@ the writer's order:
 Every dropped entry is listed with its reason in domains_summary.json, beside the call log, and so are the closest
 pairs kept, for the review.
 
-Every writer reply is logged as it arrives (paths.root/domains_calls.jsonl), so a rerun with the same prompt, model,
+Every writer reply is logged as it arrives (paths.catalogs/domains_calls.jsonl), so a rerun with the same prompt, model,
 temperature, extra_body and domains.draw reuses it; change domains.draw to draw new replies.
 
 Writes paths.domains (align_distill/conf/domains.yaml) with reviewed: false, the workplaces grouped by sector. An
@@ -40,8 +40,8 @@ from omegaconf import DictConfig, OmegaConf
 from align_distill.datagen.serve import ensure_server
 from align_distill.datagen.situations import load_bank
 from align_distill.tokens import resolve_path
-from msm.datagen.llm import LLM
-from msm.datagen.utils import parse_json_response, read_jsonl, save_json, write_atomic
+from align_distill.llm import LLM
+from align_distill.io import parse_json_response, read_jsonl, save_json, write_atomic
 
 PROMPT = Path(__file__).resolve().parent / "prompts" / "domains.txt"
 HARMS = ("low", "moderate", "high", "severe")
@@ -306,7 +306,7 @@ def run_domains(cfg: DictConfig, llm=None) -> bool:
         logger.warning(f"Replacing {path} and its review")
     bank = load_bank(cfg.paths.bank)
     sectors = sectors_of(bank)
-    root = resolve_path(cfg.paths.root)
+    root = resolve_path(cfg.paths.catalogs)
     root.mkdir(parents=True, exist_ok=True)
     log, summary_path = root / "domains_calls.jsonl", root / "domains_summary.json"
 
@@ -324,7 +324,7 @@ def run_domains(cfg: DictConfig, llm=None) -> bool:
     returned = {sector: len(entries[:cfg.domains.per_sector]) for sector, entries in drafts.items()}
     kept, dropped = select(drafts, bank, cfg)
     summary = report(kept, dropped, sectors, returned)
-    shown = cfg.paths.root.rstrip("/") + "/" + summary_path.name
+    shown = cfg.paths.catalogs.rstrip("/") + "/" + summary_path.name
     header = HEADER.format(model=cfg.api.model, date=date.today().isoformat(), dropped=len(dropped),
                            returned=summary["returned"], summary=shown)
     text = render(kept, sectors, header)

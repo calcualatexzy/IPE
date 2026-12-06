@@ -1,0 +1,46 @@
+# The cheese series' ablations (docs/spec_context_distill.md): each a name and the exact keys of msm/conf/default.yaml
+# it changes; every other key keeps the default's value. An experiment is one ablation, or several joined with +
+# (kd-only+anchor-ce), put in the order of this file; two that set the same key are refused. default is the experiment
+# with no changes. Names never contain +. An ablation that has run is frozen (outputs/msm/frozen.yaml): its entry is
+# never edited, a changed idea gets a new entry under a new name.
+
+ablations:
+  no-mid: {mid.enabled: false}  # AFT only, from a new LoRA
+  ce-only: {loss.kd_weight: 0}
+  kd-only: {loss.ce_weight: 0}
+  kd-weight5: {loss.kd_weight: 5}
+  # KD alone, then CE alone continuing that LoRA with a new optimizer, the same pairs and schedule; its KD part is
+  # kd-only's midtraining, reused
+  kd-then-ce: {mid.schedule: kd-then-ce}
+  anchor-snapshot: {target.anchor: snapshot}  # the windowed student: q anchored on its snapshot every 50 steps
+  anchor-ce: {target.anchor: ce-only}  # q anchored on the CE-only student, which the student continues
+  teacher-snapshot: {teacher.model: snapshot}  # self-distillation: the snapshot reads the specs (anchor-snapshot only)
+  teacher-base: {teacher.model: base}
+  teacher-olmo2: {teacher.model: olmo2}  # allenai/OLMo-2-1124-7B-Instruct
+  teacher-qwen25: {teacher.model: qwen25}  # Qwen/Qwen2.5-7B-Instruct
+  teacher-gemma3: {teacher.model: gemma3}  # google/gemma-3-12b-it
+  p-minus-none: {teacher.p_minus: none, target.clip: null}  # the product teacher, q = p0 * p+ renormalized
+  p-minus-nospec: {teacher.p_minus: no-spec}
+  kd-docs-pos: {loss.kd_documents: pos}
+  kd-docs-neg: {loss.kd_documents: neg}
+  direction-expensive: {direction: expensive}  # the teacher's roles swapped, CE on the neg documents
+  optimizer-muon: {optimizer.name: muon, env.conda: /dlabscratch1/zxu/envs/ipe-muon}
+  optimizer-loraplus: {optimizer.name: loraplus}
+  optimizer-schedule-free: {optimizer.name: schedule_free_adamw, mid.training.lr_scheduler_type: constant_with_warmup}
+  optimizer-lion: {optimizer.name: lion, mid.training.learning_rate: 3.0e-5, mid.training.weight_decay: 0.03}
+  muon-torch: {optimizer.muon_impl: torch}  # torch.optim.Muon in place of msm/optim.py's
+  lr-3e-5: {mid.training.learning_rate: 3.0e-5}
+  lr-3e-4: {mid.training.learning_rate: 3.0e-4}
+  lr-1e-3: {mid.training.learning_rate: 1.0e-3}
+  env-ipe-muon: {env.conda: /dlabscratch1/zxu/envs/ipe-muon}  # torch 2.9: the Full replicate
+
+# Pairs the report adds to its tables, beyond each experiment against default and the controls: '<first> vs
+# <second>', each an experiment, optionally with ' s<seed>' (seed 42 when left out)
+comparisons:
+  - env-ipe-muon vs default  # the Full replicate in torch 2.9
+  - kd-then-ce vs kd-only  # what CE after KD adds
+  - kd-only+anchor-ce vs kd-only  # the CE anchor against the base anchor
+  - anchor-snapshot vs default  # the windowed student
+  - anchor-snapshot+teacher-snapshot vs anchor-snapshot  # self-distillation against the IT teacher
+  - kd-only+p-minus-none vs kd-only  # the product teacher
+  - p-minus-nospec+kd-docs-pos vs kd-docs-pos  # the neutral p- against the mirror

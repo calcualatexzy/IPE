@@ -2,12 +2,12 @@
 # documents written under it (own) and under the other (cross), against the IT teacher without a spec. CPU only.
 # scripts/msm/distill_spec_cross.sh chooses the settings.
 
-name: main  # the run of stages 1-6, under data/msm/distill/
-# Two finished affordability caches of that run, on the same documents; the last part may be a glob that matches
-# exactly one cache. mirror holds p0, S+ and S- (reference=mirror); neutral the IT teacher without a spec
-# (reference=neutral). alpha, clip and top_k change only q, whose clip and KL(q || p0) part 2 reads from mirror.
-mirror: data/msm/distill/${name}/teacher_cache/a1-clip4-base-k64-*
-neutral: data/msm/distill/${name}/teacher_cache/neutral-a1-clip4-base-k64-*
+name: cheese-v1  # the documents, data/msm/documents/<name>/; their caches are in data/msm/caches/<name>/<hash>/
+# Two finished affordability caches of those documents (the key of each is in its meta.json); the last part may be a
+# glob that matches exactly one cache. mirror holds p0, S+ and S- (reference=mirror); neutral the IT teacher without a
+# spec (reference=neutral). alpha, clip and top_k change only q, whose clip and KL(q || p0) part 2 reads from mirror.
+mirror: data/msm/caches/${name}/fa8169eb2a  # a1-clip4-base-k64, default's cache
+neutral: data/msm/caches/${name}/bf2d616ac9  # neutral-a1-clip4-base-k64, the cache of p-minus-nospec
 splits: [train, dev, test]  # the documents to read
 tolerance: 1.0e-3  # nats: how far p0 and S+, which both caches hold, may differ between them
 

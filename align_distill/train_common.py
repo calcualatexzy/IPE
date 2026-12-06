@@ -1,6 +1,6 @@
-"""What align-distill's trainers share (align_distill/train_distill.py, align_distill/train_aft.py): the tokenizer and the
-LoRA model, the adapter a run starts from, the run directory, TrainingArguments with FSDP for 32B models, and saving
-the adapter where the AM eval reads it.
+"""What align-distill's trainers share (align_distill/train_distill.py, align_distill/train_sft.py): the tokenizer and
+the LoRA model, the adapter a run starts from, the run directory, TrainingArguments with FSDP for 32B models, and saving
+the adapter where the evals read it.
 
 FSDP. A 32B model takes 65.5 GB in bfloat16, too much to hold whole on every GPU next to 8192-token activations. With
 more than one process and fsdp.enabled, the model is sharded with FSDP2 through TrainingArguments: one unit per decoder
@@ -11,9 +11,10 @@ checkpointing by FSDP in place of gradient_checkpointing. With one process (a 7B
 The adapter. AdapterSaving.save_model gathers only the LoRA weights (FSDP's own full state dict would gather the 65 GB of
 frozen weights to rank 0 at every save) and writes them with the tokenizer and its chat template: the layout of the
 paper's released adapters, which align_distill/eval/adapters.py reads. Checkpoints hold the adapter only
-(save_only_model), so a run does not resume; checkpoints/checkpoint-N can start AFT or be evaluated like final/.
+(save_only_model), so a run does not resume; checkpoints/checkpoint-N can start SFT or be evaluated like final/.
 
-start_run, shared_timestamp and adapter_name are copied from msm/train_common.py, which is tied to Llama's tokens.
+The run directory is the module config's run_dir (a stage directory of align_distill/experiments.py), its wandb name
+run_name. adapter_name is copied from msm/train_common.py, which is tied to Llama's tokens.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from __future__ import annotations
 import os
 import re
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -94,7 +94,7 @@ def training_arguments(cfg: DictConfig, run_dir: Path) -> TrainingArguments:
                                     "state_dict_type": "FULL_STATE_DICT"}}
     return TrainingArguments(
         output_dir=str(run_dir / "checkpoints"),
-        run_name=run_dir.name,
+        run_name=cfg.run_name,
         report_to=["wandb"] if cfg.wandb.enabled else "none",
         seed=cfg.seed,
         data_seed=cfg.seed,
@@ -162,27 +162,19 @@ def load_frozen(cfg: DictConfig, row: dict):
     return model.eval()
 
 
-def shared_timestamp() -> str:
-    """Rank 0's clock, so that every rank writes into the same run directory."""
-    stamp = [datetime.now().strftime("%Y%m%d_%H%M%S")]
-    if dist.is_initialized():
-        dist.broadcast_object_list(stamp, src=0)
-    return stamp[0]
-
-
-def start_run(cfg: DictConfig, name: str) -> tuple[PartialState, Path]:
-    """torch.distributed under torchrun, the run directory <out_dir>/<name>_<time> with the config and the log (rank 0
-    writes them; the other ranks log warnings only), and the seed."""
+def start_run(cfg: DictConfig) -> tuple[PartialState, Path]:
+    """torch.distributed under torchrun, the run directory cfg.run_dir with the config and the log (rank 0 writes them;
+    the other ranks log warnings only), and the seed."""
     state = PartialState()
     if not state.is_main_process:
         logger.remove()
         logger.add(sys.stderr, level="WARNING")
-    run_dir = resolve_path(cfg.out_dir) / f"{name}_{shared_timestamp()}"
+    run_dir = resolve_path(cfg.run_dir)
     if state.is_main_process:
         run_dir.mkdir(parents=True, exist_ok=True)
         logger.add(run_dir / "train.log")
         OmegaConf.save(cfg, run_dir / "config.yaml")
-        logger.info(f"Run directory {run_dir}\n{OmegaConf.to_yaml(cfg)}")
+        logger.info(f"Run {cfg.run_name} in {run_dir}\n{OmegaConf.to_yaml(cfg)}")
     set_seed(cfg.seed)
     return state, run_dir
 

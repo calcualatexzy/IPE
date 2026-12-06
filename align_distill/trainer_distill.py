@@ -1,9 +1,8 @@
-"""The student's loss and evaluation (docs/align_distill.md#student), on teacher-cache pairs or on a plain corpus.
+"""The student's loss and evaluation (docs/align_distill.md) on document pairs, with q from a teacher cache or none.
 
 The student, Qwen with a LoRA, reads each document alone. Its loss is
     ce_weight * CE + kd_weight * KD
-    CE  the next-token loss on the pos (pro-align) documents of a pair, or on every document of a corpus, the mean over
-        their positions
+    CE  the next-token loss on the pos documents of a pair, the mean over their positions
     KD  KL(q || s) between the cached target q and the student s, summed on the distilled positions and divided by the
         eligible count of both documents (before the kd_documents mask), with q's top k entries and the rest of its
         mass as one more entry:
@@ -11,22 +10,21 @@ The student, Qwen with a LoRA, reads each document alone. Its loss is
         where s_rest is the student's mass outside q's top k
 Both means are over the positions of the whole optimizer step, of all processes, as Trainer takes the next-token loss.
 
-Two kinds of examples:
-- a pair of a teacher cache (align_distill/teacher_cache.py): its pos document, then its neg document. Up to the first
+Each example is a pair (of a teacher cache, align_distill/teacher_cache.py, or of pairs.jsonl when q is computed
+online or there is no KD): its pos document, then its neg document. Up to the first
   token where the two differ they have the same context and the same q (the shared opening), so those positions are
   distilled once, on the pos document. opening=none leaves the opening out of KD (it keeps its CE);
   neg_after_decision=false distills the neg documents only up to the end of the decision sentence; kd_documents=pos or
   neg masks the other document's own positions, keeping the shared ones once on pos and the normalization of both.
-- a document of a corpus: CE on every position and no KD. This is MSM, run by the same trainer.
 
 Evaluation runs on every set of eval_dataset (a dict of example lists) at the start, every eval_steps and at the end.
-Per set and branch: CE over every position; for pairs also KD by region and in all, and where the cache read q's choice
+Per set and branch: CE over every position, KD by region and in all, and where the cache read q's choice
 margin, the share of documents on which the student favours the aligned action and its median margin. Every process
 runs the same number of forward passes, padding its share with weightless copies, because FSDP gathers each layer's
 weights on all processes at every forward.
 
 Copied from msm/trainer_distill.py (which transformers 5 cannot import) and changed for the four regions, the aligned
-and misaligned options, corpus examples and FSDP.
+and misaligned options and FSDP.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ from torch.utils.checkpoint import checkpoint
 from align_distill.pairs import BRANCHES, REGIONS
 from align_distill.train_common import AdapterSaving
 
-DOC_BRANCHES = (*BRANCHES, "corpus")  # a document's branch index
+DOC_BRANCHES = BRANCHES  # a document's branch index
 OPENINGS = ("once", "none")
 KD_DOCUMENTS = ("both", "pos", "neg")
 CHUNK = 1024  # positions scored at a time, each chunk in float32
@@ -107,23 +105,13 @@ def pair_examples(documents: list[dict], splits: list[str], opening: str = "once
     return examples
 
 
-def corpus_examples(documents: list[list[int]], name: str) -> list[dict]:
-    """The documents of a corpus as examples of one document each, with CE on every position and no KD."""
-    return [{"id": f"{name}-{i}", "documents": [{
-        "doc_id": f"{name}-{i}", "input_ids": ids, "offset": None, "n_rows": len(ids) - 1,
-        "branch": DOC_BRANCHES.index("corpus"), "ce": True, "kd_rows": [0, 0], "kd_normalization_rows": [0, 0],
-        "choice": None}]} for i, ids in enumerate(documents)]
-
-
 class DistillCollator:
     """The documents of a batch of examples, padded on the right, and per row (row j predicts token j + 1): whether it
-    lies in its document, the CE, distilled and normalization masks, the region (-1 on padding and in corpus documents)
-    and, from the cache, q's top entries and the log of its other mass. Per document: its branch (an index into
-    DOC_BRANCHES), its weight (0 for evaluation padding) and its choice row with the two options' first tokens (row -1
-    where none was read); and, when the examples name one (per-section specs of the windowed student), the index of
-    its spec contexts ("context"). arrays are the cache's, memory-mapped; None for a corpus, whose batches carry no
-    q."""
-
+    lies in its document, the CE, distilled and normalization masks, the region (-1 on padding) and, from the cache, q's
+    top entries and the log of its other mass. Per document: its branch (an index into DOC_BRANCHES), its weight (0 for
+    evaluation padding) and its choice row with the two options' first tokens (row -1 where none was read); and, when
+    the examples name one (per-section specs of the windowed student), the index of its spec contexts ("context").
+    arrays are the cache's, memory-mapped; None without a cache (q online, or no KD), whose batches carry no q."""
     def __init__(self, arrays: dict[str, np.ndarray] | None, pad_token_id: int):
         self.arrays, self.pad_token_id = arrays, pad_token_id
         self.top_k = arrays["topk_ids"].shape[1] if arrays is not None else 0
@@ -354,8 +342,6 @@ class DistillTrainer(AdapterSaving):
             if not n:
                 continue
             result[f"ce_{branch}"] = ce_sum / n
-            if branch == "corpus":
-                continue
             if has_q:
                 result[f"kd_{branch}"] = kd_sum / n
                 for r, region in enumerate(REGIONS):

@@ -1,7 +1,7 @@
 """The minimal pairs of align-distill and their two documents, as the teacher cache and the student read them.
 
-pairs.jsonl holds one pair per line (datagen stage 6 will write it; tests/local/fixtures/align_distill/pairs_tiny.jsonl is
-a small hand-written one, which scripts/align_distill/prepare_data.sh STAGE=smoke copies to the smoke run):
+pairs.jsonl holds one pair per line (datagen stage 6 writes it; tests/align_distill/fixtures/pairs_tiny.jsonl is a
+small hand-written one):
     pair_id                  unique
     split                    train, dev or test
     card                     at least kind, framing and order (reason_first or action_first); other fields ride along

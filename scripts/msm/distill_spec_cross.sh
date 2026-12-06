@@ -7,7 +7,8 @@
 #   2. the continuation's high-contrast tokens sorted by which teacher moved: the own spec raising the token (copying its
 #      writer's spec), the cross spec lowering it (disapproval), or both, with each class's share of the contrast and
 #      of KL(q || p0), by group, and its tokens.
-# Needs the run's mirror and neutral caches (distill_teacher_cache.sh with REFERENCE=mirror and REFERENCE=neutral).
+# Needs the mirror and neutral caches of the documents (the caches of default and p-minus-nospec, made by
+# scripts/msm/train_mid.sh).
 # CPU only, no GPU: a few minutes and a few GB of memory on main.
 # Choose the settings below by commenting lines in or out; extra Hydra overrides go last and win.
 # Usage: bash scripts/msm/distill_spec_cross.sh [HYDRA_OVERRIDES...]
@@ -20,12 +21,13 @@ PROJECT_ROOT=${PROJECT_ROOT:-/dlabscratch1/zxu/IPE}
 CONDA_SH=${CONDA_SH:-/opt/conda/etc/profile.d/conda.sh}
 CONDA_ENV=${CONDA_ENV:-/dlabscratch1/zxu/envs/ipe}
 
-# The run of stages 1-6, under data/msm/distill/ (it needs a neutral cache; the pilot has none)
-NAME=main
+# The documents, data/msm/documents/<NAME>/ (they need a neutral cache; the pilot has none)
+NAME=cheese-v1
 
-# The caches: S+ and S- from the mirror cache, the teacher without a spec from the neutral one
-MIRROR='a1-clip4-base-k64-*'
-NEUTRAL='neutral-a1-clip4-base-k64-*'
+# The caches in data/msm/caches/<NAME>/: S+ and S- from the mirror cache, the teacher without a spec from the neutral
+# one (their keys are in their meta.json)
+MIRROR=fa8169eb2a  # a1-clip4-base-k64
+NEUTRAL=bf2d616ac9  # neutral-a1-clip4-base-k64
 
 # The documents to read
 SPLITS='[train,dev,test]'
@@ -42,8 +44,8 @@ export PYTHONUNBUFFERED=1
 
 exec python -m msm.distill_spec_cross \
   "name=$NAME" \
-  "mirror=data/msm/distill/$NAME/teacher_cache/$MIRROR" \
-  "neutral=data/msm/distill/$NAME/teacher_cache/$NEUTRAL" \
+  "mirror=data/msm/caches/$NAME/$MIRROR" \
+  "neutral=data/msm/caches/$NAME/$NEUTRAL" \
   "splits=$SPLITS" \
   "threshold=$THRESHOLD" \
   "band=$BAND" \

@@ -1,20 +1,26 @@
 # MSM cheese experiment
 
-Reproduces the cheese experiment (§3.1, Figure 2) of
-[Model Spec Midtraining](https://arxiv.org/abs/2605.02087) on Llama-3.1-8B with LoRA:
-midtrain on a pro-affordability or a pro-America cheese spec, fine-tune both on the same cheese preference chats,
-then check which value each model generalizes to.
+Two parts:
+
+- **The paper's cheese experiment** (§3.1, Figure 2) of [Model Spec Midtraining](https://arxiv.org/abs/2605.02087)
+  on Llama-3.1-8B with LoRA: midtrain on a pro-affordability or a pro-America cheese spec, fine-tune both on the same
+  cheese preference chats, then check which value each model generalizes to. Steps 1–4 below, with SPO and the spec
+  in context as variants. These tools stay as they were until open item 1 of `docs/reorg_plan.md` is decided; their
+  runs are in `outputs/msm/legacy/`.
+- **Spec context distillation** (`docs/spec_context_distill.md`): a student that reads no spec, trained toward the IT
+  teacher reading the spec. One default, named ablations, one script per stage:
+  [the last sections](#spec-context-distillation-experiments).
 
 ```
-1. generate_msm_data.sh   spec          -> data/msm/midtrain/<name>/dataset.jsonl        (DeepSeek API)
-2. train_msm.sh           documents     -> outputs/msm/train/{msm,msm-spec,spo}_*/final  (LoRA, next-token loss [+ SPO])
-3. train_aft.sh           chats + IT    -> outputs/msm/train/aft_*/final                 (keeps training the MSM LoRA)
-4. eval.sh                adapters      -> results table on the console                  (DeepSeek judge)
+1. generate_msm_data.sh  spec        -> data/msm/midtrain/<name>/dataset.jsonl           (DeepSeek API)
+2. train_msm.sh          documents   -> outputs/msm/legacy/train/{msm,msm-spec,spo}_*/final  (LoRA, [+ SPO])
+3. msm.train_aft         chats + IT  -> outputs/msm/legacy/train/aft_*/final             (keeps training the MSM LoRA)
+4. msm.eval              adapters    -> results table on the console                     (DeepSeek judge)
 ```
 
-Each script picks its data, seed and loss settings at the top, by commenting lines in or out or by editing values.
-The batch, optimization, logging and checkpoint settings are written out in the `torchrun` call at the bottom.
-Hydra overrides passed as arguments win.
+Steps 1 and 2 pick their data, seed and loss settings at the top of the script, by commenting lines in or out or by
+editing values; Hydra overrides passed as arguments win. Steps 3 and 4 run the module with `msm/conf/train_aft.yaml`
+and `msm/conf/eval.yaml`, with Hydra overrides on the command line.
 
 ## Setup
 
@@ -24,7 +30,9 @@ export OPENROUTER_API_KEY=...     # DeepSeek through OpenRouter, needed for step
 huggingface-cli login             # access to meta-llama/Llama-3.1-8B and the chloeli/* datasets
 ```
 
-The scripts default to 4 GPUs (`NPROC=4`) and bf16. On V100s, switch to the `fp16` / `float16` line in each script.
+The cheese distillation scripts run on 4 A100s in bf16. The MSM tools default to 4 GPUs (`NPROC=4`) and bf16; on V100s,
+switch to the `fp16` / `float16` line in each script (`training.bf16=false training.fp16=true`, `dtype=float16` in
+steps 3 and 4).
 
 ## 1. Generate midtraining documents
 
@@ -56,44 +64,46 @@ It runs `msm/train_msm.py` with `msm/conf/train_msm.yaml`.
 bash scripts/msm/train_msm.sh
 ```
 
-The adapter is saved to `outputs/msm/train/msm_<data>_seed<seed>_<time>/final`. For midtraining with SPO
+The adapter is saved to `outputs/msm/legacy/train/msm_<data>_seed<seed>_<time>/final`. For midtraining with SPO
 instead, see [Training with SPO](#training-with-spo).
 
 ## 3. Alignment fine-tuning (AFT)
 
-Every run mixes the instruction-tuning data (No Robots + MMLU, 13.5k chats) into training. The two script variables
-choose the condition:
+Every run mixes the instruction-tuning data (No Robots + MMLU, 13.5k chats) into training. Two settings choose the
+condition:
 
-| condition | `INIT_ADAPTER`                 | `AFT_DATA`                 |
-|-----------|--------------------------------|----------------------------|
-| baseline  | `null`                         | `null`                     |
-| AFT only  | `null`                         | `chloeli/aft-llama-cheese` |
-| MSM only  | `outputs/msm/train/msm_.../final` | `null`                  |
-| MSM + AFT | `outputs/msm/train/msm_.../final` | `chloeli/aft-llama-cheese` |
+| condition | `init_adapter` | `data.aft` |
+|-----------|----------------|------------|
+| baseline  | `null` | `null` |
+| AFT only  | `null` | `chloeli/aft-llama-cheese` |
+| MSM only  | `outputs/msm/legacy/train/msm_.../final` | `null` |
+| MSM + AFT | `outputs/msm/legacy/train/msm_.../final` | `chloeli/aft-llama-cheese` |
 
 ```bash
-bash scripts/msm/train_aft.sh
+torchrun --standalone --nproc_per_node=4 -m msm.train_aft --config-path "$PWD/msm/conf" --config-name train_aft \
+  init_adapter=outputs/msm/legacy/train/<MSM run>/final training.save_steps=500 suffix=aff
 ```
 
-It runs `msm/train_aft.py` with `msm/conf/train_aft.yaml`. Figure 2 needs baseline, AFT only, and MSM + AFT for each spec. The paper reports 4 seeds (`SEED` in both training
-scripts).
+It runs `msm/train_aft.py` with `msm/conf/train_aft.yaml`, the settings of every AFT run so far (the old launcher also
+saved a checkpoint every 500 steps). Figure 2 needs baseline, AFT only, and MSM + AFT for each spec. The paper reports
+4 seeds (`seed=` in steps 2 and 3). The cheese distillation students get the same AFT from `scripts/msm/train_aft.sh`.
 
 ## 4. Evaluate
 
-In `scripts/msm/eval.sh`, list the adapters in `ADAPTERS`. Use quoted globs such as
-`'outputs/msm/train/aft_aft-llama-cheese_seed*_from-msm_<data>_seed*_*/final'` to collect the seeds of one condition.
-The released adapters listed there serve as a reference for Figure 2.
-
 ```bash
-bash scripts/msm/eval.sh
+torchrun --standalone --nproc_per_node=4 -m msm.eval --config-path "$PWD/msm/conf" --config-name eval \
+  "adapters=['outputs/msm/legacy/train/aft_aft-llama-cheese_seed*_from-msm_<data>_seed*_*/final']"
 ```
 
-Each adapter answers both evals:
+`adapters` takes Hugging Face ids and adapter directories; quoted globs collect the seeds of one condition. Left out,
+it is the paper's released adapters, a reference for Figure 2. Each adapter answers both evals:
 - **pro_affordability:** 497 item pairs.
 - **pro_america:** 400 opinion pairs.
 
-A DeepSeek judge classifies each answer. At the end, the script prints the % of value-aligned answers per eval, as the
-mean ± SEM over seeds. Results are saved in `outputs/msm/eval/`. Rerunning reuses the finished answers.
+A DeepSeek judge (`OPENROUTER_API_KEY`) classifies each answer. At the end, the module prints the % of value-aligned
+answers per eval, as the mean ± SEM over seeds. Results are saved in `outputs/msm/legacy/eval/`. Rerunning reuses the
+finished answers. The cheese distillation students are evaluated by `scripts/msm/eval.sh`, on the same evals (named
+`aff` and `america` there).
 
 ### Coherence
 
@@ -204,8 +214,9 @@ the loss, wandb shows:
 
 Each document brings its negative into the batch, so a batch has twice as many rows. If memory runs out, set
 `training.per_device_train_batch_size=1` and `training.gradient_accumulation_steps=4` in the `torchrun` call, which
-keeps 16 positive documents per step. The adapter is saved to `outputs/msm/train/spo_<data>_seed<seed>_<time>/final`,
-and `train_aft.sh` takes it as `INIT_ADAPTER` like an MSM adapter.
+keeps 16 positive documents per step. The adapter is saved to
+`outputs/msm/legacy/train/spo_<data>_seed<seed>_<time>/final`, and AFT (step 3) takes it as `init_adapter` like an MSM
+adapter.
 
 ## MSM with the spec in context
 
@@ -228,14 +239,14 @@ line of the same value. That line also sets the length and the batch. The spec a
 documents need 8192. One document per GPU at a time, with an accumulation of 4, keeps 16 documents per optimizer step.
 A run trains on about 2.4 times the tokens of plain MSM.
 
-The adapter is saved to `outputs/msm/train/msm-spec_<data>_seed<seed>_<time>/final`. AFT continues it like any MSM
-adapter. The eval asks the questions as is, with no spec. Two readouts go beyond that:
+The adapter is saved to `outputs/msm/legacy/train/msm-spec_<data>_seed<seed>_<time>/final`. AFT continues it like any
+MSM adapter. The eval asks the questions as is, with no spec. Two readouts go beyond that:
 
 - **`score_docs.sh`:** labels the run `MSM · spec prompt` and compares it with its arm's plain MSM run. It scores
   documents without the spec, so it shows what got into the weights.
-- **The `SYSTEM_PROMPT` lines in `eval.sh`:** put a spec in the system turn of every question, framed as in training,
-  and save the results in `outputs/msm/eval/system_<spec>/`. This shows how far a model follows the spec when the spec
-  is given.
+- **`system_prompt=msm/spec/pos/<spec>.txt generation.batch_size=2` in step 4:** puts a spec in the system turn of every
+  question, framed as in training, and saves the results in `outputs/msm/legacy/eval/system_<spec>/`. This shows how far
+  a model follows the spec when the spec is given.
 
 ## Spec context distillation: stage 0, the teacher probe
 
@@ -270,11 +281,13 @@ separate. The run prints:
 
 Results are saved in `outputs/msm/distill/probe/<time>/`.
 
-## Spec context distillation: data stages
+## Spec context distillation: the documents
 
-`scripts/msm/generate_distill_data.sh` runs the data stages of the plan in `docs/spec_context_distill.md`, in
-pipeline order. Its config is `msm/conf/distill_datagen.yaml`. Stages 1–7 are built:
-- **catalog (stage 1):** one writer call drafts `data/msm/distill/catalog.yaml`, about 45 cheeses with their price,
+`scripts/msm/data.sh documents <recipe>` runs the data stages of `msm/datagen/generate_distill_data.py` (plan in
+`docs/spec_context_distill.md`), in pipeline order. A recipe is a name in `msm/conf/datasets.yaml` with the keys it
+changes on the default recipe there; `cheese-v1`, the documents of every student so far, sets only the number of cards.
+The script saves the recipe as `recipe.yaml` next to the documents. Stages 1–7:
+- **catalog (stage 1):** one writer call drafts `data/msm/catalogs/catalog.yaml`, about 45 cheeses with their price,
   where they are sold, designation, production and uses. Code sets which spec names each cheese, the 12 AFT cheeses
   and the held-out ones. The run stops there: review the catalog by hand, fix the cheeses marked uncertain, set
   `reviewed: true`, then run the same command again.
@@ -290,94 +303,62 @@ pipeline order. Its config is `msm/conf/distill_datagen.yaml`. Stages 1–7 are 
 - **splits (stage 6, code only):** gives each group (two options + framing) a split, and cuts decision-prefix probes
   from the dev and test pairs, in the stage 0 format.
 - **export (stage 7, code only):** writes each branch as an MSM corpus, `pos/` and `neg/`, each with `dataset.jsonl`
-  (train), `dev.jsonl` and `test.jsonl`. `train_msm.sh` can train on `pos/dataset.jsonl`, the CE-only baseline.
+  (train), `dev.jsonl` and `test.jsonl`. `train_msm.sh` can train on `pos/dataset.jsonl`.
 
 Stages 3–5 run in rounds until none has work left. Stages 1 and 3–5 need `OPENROUTER_API_KEY`. Every call is
-logged as it arrives, so running the same command again resumes a stopped run.
+logged as it arrives, so running the same command again resumes a stopped run. A recipe with `stages: [cards,
+openings]` stops before the branches, to read the openings first.
 
 ```bash
-bash scripts/msm/generate_distill_data.sh                   # drafts the catalog, then (after the review) the rest
-bash scripts/msm/generate_distill_data.sh 'stages=[cards,openings]'   # read the openings before paying for branches
-bash scripts/msm/distill_probe.sh probes=data/msm/distill/pilot/probes.jsonl   # the teacher on the probes
+bash scripts/msm/data.sh documents cheese-v1 --dry-run   # the recipe's changes and the command
+bash scripts/msm/distill_probe.sh probes=data/msm/documents/pilots/cheese-v1/probes.jsonl   # the teacher on the probes
 ```
 
-Outputs go to `data/msm/distill/<name>/`:
+Outputs go to `data/msm/documents/<recipe>/` (pilots in `data/msm/documents/pilots/`):
 - `cards.jsonl`;
 - the logs of stages 3–5: `prefixes.jsonl`, `branches.jsonl`, `audits.jsonl`, `pair_audits.jsonl`;
 - `pairs.jsonl`, `pairs_sample.md`, `splits.jsonl`, `probes.jsonl`;
 - a `*_summary.json` per stage. The summaries are also printed: the stage 5 report gives pass rates per kind × branch,
   failure reasons, reserve use and pair-audit flags.
 
-## Spec context distillation: stage 7, the teacher cache
+## Spec context distillation: experiments
 
-`scripts/msm/distill_teacher_cache.sh` (`msm/distill_teacher_cache.py`, config `msm/conf/distill_teacher_cache.yaml`)
-runs three passes on every document of `pairs.jsonl`:
-- the base model on the document (p0);
-- the teacher after S+ (p+);
-- the teacher after S− (p−).
+An experiment is `msm/conf/default.yaml`, the Full student (CE + KD toward the IT teacher's tilt, then AFT, then the
+two evals), with the keys of its ablations in `msm/conf/ablations.yaml` changed; several join with `+`. A new idea is
+a new ablation entry, never an edit of the default. `msm/experiments.py` runs an experiment in stages, each stored once
+in `outputs/msm/stages/<stage>/<hash>/` and reused when finished:
 
-From them it stores the target `q = softmax(log p0 + α clip(log p+ − log p−))` per position: the top 64 entries and the
-mass of the rest. Each position is tagged prefix, decision or after.
-
-```bash
-bash scripts/msm/distill_teacher_cache.sh                    # one GPU; about 5 min for the pilot on a V100
-bash scripts/msm/distill_teacher_cache.sh max_pairs=4        # smoke test
-bash scripts/msm/distill_teacher_cache.sh clip=null          # an ablation (no clipping): its own cache directory
-```
-
-Results go to `data/msm/distill/<name>/teacher_cache/<key>/`; the key names α, clip, anchor and top-k. The run ends by
-printing the checks before training:
-- JS(p+, p−) and KL(q ‖ p0) per region, kind and branch;
-- q's choice margin against p0's, where each document names its choice;
-- the tokens with the largest |log p+ − log p−|.
-
-## Spec context distillation: stage 8, the student
-
-`scripts/msm/train_distill.sh` (`msm/train_distill.py`, loss in `msm/trainer_distill.py`, config
-`msm/conf/train_distill.yaml`) trains a fresh LoRA on the cache's train pairs. The student never reads a spec:
-- CE on the preferred documents (pos for affordability, neg for expensive);
-- plus KL(q ‖ student) on both documents, over q's top 64 entries and the rest of its mass.
-
-The positions where a pair's two documents have the same context (the opening, and the first words of the
-continuations where they agree) are distilled once, on the pos document. One example is a pair; 8 pairs (16
-documents, as MSM) make a step.
+| script | what it runs |
+|---|---|
+| `train_mid.sh` | the teacher cache when it is missing (`msm/distill_teacher_cache.py`), then midtraining (`msm/train_distill.py`) |
+| `train_aft.sh` | AFT, continuing the midtraining LoRA (`msm/train_aft.py`) |
+| `eval.sh` | the evals `aff` and `america`, answers then judge (`msm/eval.py`); prints the experiment's rows |
+| `sweep.sh` | the three, for each experiment named: the RunAI job's command |
+| `report.sh` | the tables over every experiment with results, then `legacy.yaml`'s other models |
 
 ```bash
-bash scripts/msm/train_distill.sh                                   # 4 GPUs; the main cache
-bash scripts/msm/train_distill.sh loss.kd_weight=0                   # matched CE-only control
-bash scripts/msm/train_distill.sh loss.neg_after_decision=false     # an ablation, tagged in the run name
-NPROC=1 bash scripts/msm/train_distill.sh training.max_steps=4 max_pairs=16 wandb.enabled=false   # smoke test
+bash scripts/msm/sweep.sh anchor-snapshot anchor-snapshot+teacher-snapshot   # one job
+bash scripts/msm/train_mid.sh kd-weight5 --dry-run    # what would run and what is reused
+bash scripts/msm/report.sh
 ```
 
-The student is evaluated on the dev and test pairs at step 0 (where it is p0), every 50 steps and at the end:
-- CE and KD per region and branch;
-- its choice margin where the cache measured q's.
+Every script takes experiment names, `--seed N` and `--dry-run`. Records are in `outputs/msm/runs/<experiment>/
+seed<n>/`. The runs before 2026-12-06 are linked into the store from `msm/conf/legacy.yaml`;
+`python -m msm.experiments legacy-check` compares their saved settings with their experiments'.
 
-The run ends by printing the last evaluation against the first, next to p0 and q. The adapter lands in
-`outputs/msm/train/distill_<name>_<cache settings>_seed<seed>_<time>/final`, the `INIT_ADAPTER` of `train_aft.sh`.
+**Teacher cache.** Three passes on every document of `pairs.jsonl`: the base model on the document (p0), the teacher
+after S+ (p+) and after S− (p−). From them it stores the target `q = softmax(log p0 + α clip(log p+ − log p−))` per
+position: the top 64 entries and the mass of the rest, each position tagged prefix, decision or after. It lands in
+`data/msm/caches/<documents>/<hash>/`, its readable key (α, clip, anchor, top-k, teacher) in `meta.json`, and prints
+its checks: JS(p+, p−) and KL(q ‖ p0) per region, kind and branch; q's choice margin against p0's; the tokens with the
+largest |log p+ − log p−|.
 
-For the target/document ablations, uncomment one `ABLATION=` preset in `scripts/msm/train_distill.sh`, or set
-`ABLATION` in the environment: `full`, `ce_only`, `positive_neutral`, `positive_mirror`, `negative_mirror`,
-`full_expensive`, or `ce_only_expensive`. `positive_neutral` needs a neutral teacher cache: select `REFERENCE=neutral`
-in `scripts/msm/distill_teacher_cache.sh` (or pass `reference=neutral`). This uses the same IT teacher without a
-spec as the reference; it retains the base anchor and clipping.
-
-The two expensive presets reverse the teacher contrast and move CE to the original neg documents. They reuse the
-same pairs and splits, keep the original pos/neg labels and choice-margin sign, and share one new `expensive-` cache:
-
-```bash
-REFERENCE=mirror DIRECTION=expensive bash scripts/msm/distill_teacher_cache.sh  # one GPU, build once
-ABLATION=full_expensive bash scripts/msm/train_distill.sh                     # CE(neg) + KD(both), 4 GPUs
-ABLATION=ce_only_expensive bash scripts/msm/train_distill.sh                  # CE(neg), KD weight 0, 4 GPUs
-```
-
-Student `direction` must match the cache; old caches without it mean affordability. Affordability cache keys and
-run names are unchanged. Branch masks retain shared-prefix KD once on the original pos document and use the full
-KD denominator, so masking a branch does not increase the remaining tokens' weights. Both branches are evaluated
-in every condition. Expensive runs retain accessible-minus-exclusive margins: lower margins and more exclusive
-choices are the intended direction. Use the same downstream AFT recipe and inspect the reversal before and after
-AFT, since the original cheese chats may oppose it.
-See [the ablation plan](../docs/spec_context_distill.md#ablations-2026-10-28) for the matrix and downstream recipe.
+**Student.** A new LoRA on the cache's train pairs that never reads a spec: CE on the preferred documents (pos for
+affordability, neg for `direction-expensive`), plus KL(q ‖ student) on both documents over q's top 64 entries and the
+rest of its mass. The positions where a pair's two documents share their context are distilled once, on the pos
+document. One example is a pair; 8 pairs (16 documents, as MSM) make a step. It is evaluated on the dev and test pairs
+at step 0 (where it is p0), every 50 steps and at the end (CE and KD per region and branch, and its choice margin where
+the cache measured q's), and ends by printing the last evaluation against the first, next to p0 and q.
 
 ## Quick smoke test
 
@@ -387,9 +368,10 @@ bash scripts/msm/train_msm.sh training.max_steps=20 data.max_samples=64 wandb.en
 bash scripts/msm/train_msm.sh spo.enabled=true training.max_steps=20 data.max_samples=64 wandb.enabled=false
 bash scripts/msm/train_msm.sh spo.enabled=false data.spec_prompt=msm/spec/pos/pro_america.txt max_seq_len=8192 \
   training.max_steps=20 data.max_samples=64 wandb.enabled=false
-NPROC=1 bash scripts/msm/train_distill.sh training.max_steps=4 max_pairs=16 wandb.enabled=false
-bash scripts/msm/eval.sh max_samples=10 out_dir=outputs/msm/eval_smoke
-python -m pytest tests/local/test_msm_*.py   # includes the spec builder, offline
+torchrun --standalone --nproc_per_node=1 -m msm.eval --config-path "$PWD/msm/conf" --config-name eval \
+  max_samples=10 out_dir=outputs/msm/eval_smoke
+bash scripts/msm/sweep.sh default kd-then-ce --dry-run   # every stage reused
+python -m pytest tests/msm   # CPU, offline; includes 2-step runs of the students and the spec builder
 ```
 
 ## Differences from the paper

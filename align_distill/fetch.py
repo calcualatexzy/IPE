@@ -1,4 +1,5 @@
-"""Download what the GPU jobs read into the shared Hugging Face cache, configured by align_distill/conf/fetch.yaml.
+"""Download what the GPU jobs read into the shared Hugging Face cache: scripts/align_distill/data.sh fetch default
+(align_distill/datasets.py writes the config from datasets.yaml).
 
 Jobs run with HF_HUB_OFFLINE=1, so base models, the paper's checkpoints and the datasets are fetched here first, and
 the repositories of align_distill/upstream.py (the paper's, and SPP's eval harness) are cloned at their pinned commits
@@ -7,8 +8,8 @@ eval that pins a dataset checks the snapshot against its pin). Before downloadin
 the bytes it still lacks, and refuses when the download would leave less than reserve_gb free on the cache's volume.
 Files already in the cache are not fetched again, so rerunning the same command resumes or checks a fetch.
 
-Usage (scripts/align_distill/fetch.sh chooses the settings):
-    python -m align_distill.fetch [HYDRA_OVERRIDES...]
+Usage:
+    bash scripts/align_distill/data.sh fetch default
 """
 
 from __future__ import annotations
@@ -91,14 +92,14 @@ def print_plan(repos: list[Repo], free_bytes: int) -> None:
 
 
 def update_manifest(path: Path, entries: dict[str, dict]) -> None:
-    from msm.datagen.utils import load_json, save_json
+    from align_distill.io import load_json, save_json
 
     manifest = load_json(path) if path.exists() else {}
     manifest.update(entries)
     save_json(path, dict(sorted(manifest.items())))
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="fetch")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     from huggingface_hub import HfApi, constants, snapshot_download
 

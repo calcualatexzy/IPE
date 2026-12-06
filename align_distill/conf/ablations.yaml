@@ -1,0 +1,40 @@
+# align-distill's ablations (docs/align_distill.md): each a name and the exact keys of align_distill/conf/default.yaml
+# it changes; every other key keeps the default's value. An experiment is one ablation, or several joined with +
+# (kd-only+fixed-anchor), put in the order of this file; two that set the same key are refused. default is the
+# experiment with no changes. Names never contain +; an SFT ablation is sft- and its mix with each + written as -. An
+# ablation that has run is frozen (outputs/align_distill/frozen.yaml): its entry is never edited, a changed idea gets a
+# new entry under a new name.
+
+ablations:
+  no-mid: {mid.enabled: false}  # SFT starts from a new LoRA
+  ce-only: {loss.kd_weight: 0}
+  kd-only: {loss.ce_weight: 0}
+  # KD alone with the experiment's anchor, then CE alone continuing that LoRA with a new optimizer, the same pairs and
+  # schedule; its KD part is kd-only's midtraining with the same anchor, reused
+  kd-then-ce: {mid.schedule: kd-then-ce}
+  fixed-anchor: {target.anchor: base}  # q anchored on the pretrained model for the whole run, from a teacher cache
+  teacher-snapshot: {teacher.model: snapshot}  # windowed self-distillation
+  teacher-base: {teacher.model: base}
+  alpha-split: {target.alpha_per: run}  # alpha 1 split over the windows in proportion to their steps
+  p-minus-nospec: {teacher.p_minus: no-spec}
+  spec-plain: {spec.closing: none}
+  spec-intro: {spec.intro: intro, spec.closing: none}
+  spec-cases: {spec.intro: intro_cases, spec.cases: true, spec.closing: none}
+  spec-section: {spec.intro: intro_section, spec.sections: own, spec.closing: none}
+  spec-records: {spec.closing: records}
+  docs-x2: {documents: spp-v4x2}
+  sft-seed1: {sft.seed: 1}  # SFT only; reuses the default's midtraining
+  sft-general-only: {sft.mix: general-only, sft.template: chatml}  # turns end on <|im_end|>
+  sft-identity: {sft.mix: identity}
+  sft-safety-with-reasons-identity: {sft.mix: safety-with-reasons+identity}
+  sft-situations-declines-identity: {sft.mix: situations+declines+identity}
+  sft-situations-identity: {sft.mix: situations+identity}
+
+# Pairs the report adds to its tables, beyond each experiment against default and the controls: '<first> vs
+# <second>', each an experiment, optionally with ' s<seed>' (seed 42 when left out)
+comparisons:
+  - default s1 vs default s42  # the second seed
+  - spec-intro vs spec-plain  # the intro against no paragraph
+  - spec-cases vs spec-intro  # the cases added
+  - kd-only vs kd-only+fixed-anchor  # KD only: the moving anchor against the fixed one
+  - kd-then-ce+fixed-anchor vs kd-only+fixed-anchor  # what CE after KD adds

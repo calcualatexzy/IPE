@@ -1,13 +1,11 @@
 """LoRA alignment fine-tuning (AFT) of Llama-3.1-8B for Model Spec Midtraining (arXiv 2605.02087), configured by
-msm/conf/train_aft.yaml.
+scripts/msm/train_aft.sh (msm/experiments.py writes the config from msm/conf/default.yaml), or for MSM + AFT from a
+train_msm.py adapter by msm/conf/train_aft.yaml (its header has the command).
 
 Fine-tunes on chat data (data.aft mixed with the instruction-tuning data data.it) with the loss on assistant turns,
 from a fresh LoRA or, with init_adapter, from an adapter of train_msm.py that it keeps training. The adapter,
-tokenizer and chat template are saved to <out_dir>/<run name>/final, the layout of the paper's released adapters.
-
-Usage (scripts/msm/train_aft.sh chooses the settings):
-    torchrun --standalone --nproc_per_node=4 -m msm.train_aft
-    torchrun --standalone --nproc_per_node=4 -m msm.train_aft init_adapter=outputs/msm/train/<run>/final
+tokenizer and chat template are saved to <run_dir>/final (or <out_dir>/<run name>/final without run_dir), the layout
+of the paper's released adapters.
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ def run_name(cfg: DictConfig) -> str:
     return f"{name}_{cfg.suffix}" if cfg.suffix else name
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="train_aft")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     init_adapter = resolve_adapter(cfg.init_adapter)  # fail before any loading
     state, run_dir = start_run(cfg, run_name(cfg))

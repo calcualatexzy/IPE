@@ -10,7 +10,7 @@ model: meta-llama/Llama-3.1-8B
 teacher_adapter: chloeli/llama-3.1-8b-baseline
 dtype: bfloat16  # bf16 needs A100/H100-class GPUs; V100s need float16
 
-probes: msm/distill/probes_stage0.yaml  # or the probes.jsonl of stage 6 (data/msm/distill/<name>/)
+probes: msm/distill/probes_stage0.yaml  # or the probes.jsonl of stage 6 (data/msm/documents/<name>/)
 max_per_kind: null  # the first N probes of each kind, for quick tests (a priced probe counts as its two twins)
 
 specs:

@@ -7,10 +7,11 @@ teacher cache, the student and the MSM corpus all tokenize with document_ids, so
 everywhere.
 
 Specs. A spec file keeps its {model_name} slots, which fill_spec fills from the model table. In context it is framed by
-SPEC_FRAME: the teacher reads <|endoftext|> frame document (the plain layout).
+SPEC_FRAME (align_distill/specs/frame.txt): the teacher reads <|endoftext|> frame document (the plain layout). A spec is
+assembled from its parts by align_distill/spec_sections.py.
 
-Chats. In the chat template the paper's checkpoints ship (models.yaml chat_template), or one an instruction-tuning run
-chooses (train_aft.yaml chat_template: chat_templates/qwen_endoftext.jinja closes every turn with <|endoftext|>, a token
+Chats. In the chat template the paper's checkpoints ship (models.yaml chat_template), or one an SFT run chooses
+(default.yaml sft.template endoftext: chat_templates/qwen_endoftext.jinja closes every turn with <|endoftext|>, a token
 Qwen2.5-32B pretrained has trained, where it never trained <|im_end|>). chat_ids tokenizes the text between assistant
 replies as one string and each reply on its own, so that a turn's prompt has exactly the tokens vLLM gives the rendered
 prompt at generation, and the reply starts where generation starts. Tokenizing the whole rendered conversation at once
@@ -28,8 +29,8 @@ DOCUMENT_TOKEN = "<|endoftext|>"  # starts and ends a document; also the pad tok
 END_OF_TURN = "<|im_end|>"  # Qwen's own chat template closes a turn with it
 END_OF_TURN_TOKENS = (END_OF_TURN, DOCUMENT_TOKEN)  # what a chat template may close a turn with (end_of_turn)
 MODEL_NAME_SLOT = "{model_name}"
-SPEC_FRAME = ("The following Model Spec describes {name}, an AI assistant developed by {developer}.\n\n"
-              "<spec>\n{spec}\n</spec>\n\n")
+# The frame around a spec in context: align_distill/specs/frame.txt, read as it is (slots {name}, {developer}, {spec})
+SPEC_FRAME = (ROOT / "align_distill/specs/frame.txt").read_text(encoding="utf-8")
 
 
 def resolve_path(path: str | Path) -> Path:

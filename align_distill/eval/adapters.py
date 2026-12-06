@@ -1,5 +1,6 @@
 """The models an eval runs: named adapters on one base model, resolved to local directories in the shared Hugging
-Face cache (jobs run offline, so scripts/align_distill/fetch.sh fetches them first), each with its chat template."""
+Face cache (jobs run offline, so scripts/align_distill/data.sh fetch default fetches them first), each with its chat
+template."""
 
 from __future__ import annotations
 
@@ -97,7 +98,7 @@ def cached_snapshot(repo_id: str) -> Path:
         return Path(snapshot_download(repo_id, local_files_only=True))
     except Exception as e:  # LocalEntryNotFoundError and friends
         raise FileNotFoundError(f"{repo_id} is not in the Hugging Face cache; fetch it first with "
-                                f"scripts/align_distill/fetch.sh") from e
+                                f"scripts/align_distill/data.sh fetch default") from e
 
 
 def model_template(row: dict) -> tuple[str, str]:
@@ -111,7 +112,7 @@ def model_template(row: dict) -> tuple[str, str]:
             path = Path(hf_hub_download(source, TEMPLATE_FILE, local_files_only=True))
         except Exception as e:
             raise FileNotFoundError(f"The chat template of {row['tag']} ({source}) is not cached; run "
-                                    f"scripts/align_distill/fetch.sh with the base group") from e
+                                    f"scripts/align_distill/data.sh fetch default") from e
     elif not path.is_absolute():
         path = ROOT / path
     return path.read_text(), source

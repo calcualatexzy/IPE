@@ -1,8 +1,8 @@
-"""The data stages of spec context distillation (docs/spec_context_distill.md), run in pipeline order from one config,
-msm/conf/distill_datagen.yaml. scripts/msm/generate_distill_data.sh chooses the stages and the settings.
+"""The data stages of spec context distillation (docs/spec_context_distill.md), run in pipeline order.
+scripts/msm/data.sh documents <name> runs them (msm/datasets.py writes the config from msm/conf/datasets.yaml).
 
 Stages:
-    catalog   stage 1 (msm/datagen/distill_catalog.py): one writer call drafts data/msm/distill/catalog.yaml, to be
+    catalog   stage 1 (msm/datagen/distill_catalog.py): one writer call drafts data/msm/catalogs/catalog.yaml, to be
               reviewed by hand. A run that drafts it stops there; once it is reviewed, the same command goes on
     cards     stage 2 (msm/datagen/distill_cards.py, code only): cards.jsonl from the reviewed catalog of stage 1
     openings  stage 3 (msm/datagen/distill_documents.py): the shared opening of each card, checked
@@ -15,7 +15,7 @@ Stages:
 Stages 3-5 run in rounds until none has work left, because the checks send failed branches back to be written again.
 
 Usage:
-    python -m msm.datagen.generate_distill_data stages=[catalog,cards,openings,branches,checks,splits,export] name=pilot
+    bash scripts/msm/data.sh documents cheese-v1 --dry-run
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def run(cfg: DictConfig, llm=None) -> None:
         run_export(cfg)
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="distill_datagen")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg)
 

@@ -1,5 +1,5 @@
-"""The data stages of align-distill (docs/align_distill.md#pipeline), run in pipeline order from one config,
-align_distill/conf/generate_data.yaml. scripts/align_distill/generate_data.sh chooses the stages and the settings.
+"""The document stages of align-distill, run in pipeline order. scripts/align_distill/data.sh documents <name> runs
+them (align_distill/datasets.py writes the config from datasets.yaml: the stages and settings of that set's recipe).
 
 The writer of stages 0, 1, 3 and 4 is cfg.writer (DeepSeek through OpenRouter, or a local model in vLLM); a local
 writer's server starts the first time a stage calls it and stops when the run ends (align_distill/datagen/serve.py).
@@ -11,29 +11,24 @@ Stages:
               workplace bank, align_distill/conf/domains.yaml, to be reviewed by hand. A run that drafts it stops
               there. Stage 1 reads it for the main run's catalog
     catalog   stage 1 (align_distill/datagen/catalog.py): writer calls per kind draft the catalog, to be reviewed by
-              hand: data/align_distill/distill/catalog.yaml (the smoke's and the pilot's, one call per kind on the card
-              bank's domains) or one on the workplace bank (main-v3's, catalog_main_v3.yaml). Then, and on an existing
-              catalog not yet reviewed, its uncertain situations are redrafted (catalog.redrafts times each at most).
-              A run that drafts it or keeps a redraft stops there; once it is reviewed, the same command goes on
+              hand: data/align_distill/catalogs/<set>.yaml, with its call logs and summary in catalogs/<set>/. Then,
+              and on an existing catalog not yet reviewed, its uncertain situations are redrafted (catalog.redrafts
+              times each at most). A run that drafts it or keeps a redraft stops there; once it is reviewed, the same
+              command goes on
     cards     stage 2 (align_distill/datagen/cards.py, code only): cards.jsonl of the run from the catalog
     openings, branches, checks
               stages 3-5 (align_distill/datagen/documents.py): the shared openings, the two branches and their checks,
-              in rounds until no work is left, into paths.docs (the run's directory, or smoke-<writer> for the smoke);
+              in rounds until no work is left, into paths.docs (data/align_distill/documents/<set>/);
               accepted.jsonl, the accepted pairs
     splits    stage 6 (align_distill/datagen/splits.py, code only): the split of each situation group, pairs.jsonl
               (which the teacher cache reads) and the probes, in paths.docs
     merge     (align_distill/datagen/splits.py, code only): the pairs, splits and probes of merge.runs, each as its
-              stage 6 wrote them, into paths.docs (main-v4x2: main-v4 and main-v4b, 2026-11-30)
+              stage 6 wrote them, into paths.docs (spp-v4x2: spp-v4 and spp-v4b)
     export    stage 7, not built yet
 
 Usage:
-    python -m align_distill.datagen.generate stages=[domains]
-    python -m align_distill.datagen.generate stages=[catalog,cards] name=pilot
-    python -m align_distill.datagen.generate stages=[openings,branches,checks] name=smoke docs_name=smoke-deepseek
-    python -m align_distill.datagen.generate stages=[splits] name=pilot 'splits.probes.splits=[train,dev,test]'
-    python -m align_distill.datagen.generate stages=[openings,branches,checks,splits] name=main docs_name=main-v2 \\
-        reuse.run=main 'reuse.only=[dev]'  # main's dev branches written again on their openings (the pilot)
-    python -m align_distill.datagen.generate stages=[merge] name=main-v4x2 'merge.runs=[main-v4,main-v4b]'
+    bash scripts/align_distill/data.sh documents spp-v4 --dry-run  # the recipe and its stages, nothing run
+    bash scripts/align_distill/data.sh documents spp-v4x2           # the merge of spp-v4 and spp-v4b
 """
 
 from __future__ import annotations
@@ -88,7 +83,7 @@ def run(cfg: DictConfig, llm=None, auditor=None) -> None:
         stop_servers()
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="generate_data")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg)
 

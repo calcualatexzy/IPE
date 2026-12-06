@@ -196,15 +196,15 @@ Use the launcher environment:
 ```bash
 source /opt/conda/etc/profile.d/conda.sh
 conda activate /dlabscratch1/zxu/envs/ipe
-python -m unittest discover -s tests/local -p 'test_spo*.py' -v
-python -m unittest discover -s tests/local -p 'test_interleaved_helpers.py' -v
+python -m unittest discover -s tests/ipe -p 'test_spo*.py' -v
+python -m unittest discover -s tests/ipe -p 'test_interleaved_helpers.py' -v
 ```
 
 Generate a tiny Llama checkpoint and a mixed paired/unpaired dataset in a fresh
 directory, then run the real launcher:
 
 ```bash
-python tests/local/prepare_spo_smoke.py --output /tmp/spo-smoke
+python tests/ipe/prepare_spo_smoke.py --output /tmp/spo-smoke
 WANDB_MODE=disabled NPROC_PER_NODE=1 OUTPUT_DIR=/tmp/spo-smoke/run \
   TRACK_LAYERS='[0,1]' TRACK_EVERY_STEPS=1 \
   bash scripts/pretrain_spo.sh smoke /tmp/spo-smoke/pairs \
@@ -220,7 +220,7 @@ For a two-rank CPU test of distributed gradients and cache publication:
 ```bash
 CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 \
   torchrun --standalone --nproc_per_node=2 \
-  tests/local/check_spo_distributed.py --fixture /tmp/spo-smoke --add-reflection-ce
+  tests/ipe/check_spo_distributed.py --fixture /tmp/spo-smoke --add-reflection-ce
 ```
 
 This compares actual Trainer/DDP gradients with a single-device reference for

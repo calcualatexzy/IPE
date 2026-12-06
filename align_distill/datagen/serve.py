@@ -1,4 +1,4 @@
-"""The vLLM server of a local writer: a writer of align_distill/conf/generate_data.yaml with serve settings (the
+"""The vLLM server of a local writer: a writer of datasets.yaml's documents recipe with serve settings (the
 abliterated Qwen3.8). It starts the first time a stage calls the writer and stops when the run ends, so a run whose
 catalog exists loads no model. The client (msm/datagen/llm.py) talks to it through the same OpenAI-compatible API as
 to OpenRouter: the chat template, with the writer's chat_template_kwargs, is applied by the server.
@@ -24,12 +24,21 @@ from loguru import logger
 from omegaconf import DictConfig
 
 from align_distill.tokens import resolve_path
-from align_distill.write import resolve_model
 
 POLL_S = 5
 STOP_S = 60  # after SIGTERM, before SIGKILL
 _servers: dict[str, subprocess.Popen] = {}  # base_url: the server this process started
 
+
+
+def resolve_model(model: str) -> tuple[str, str | None]:
+    """The model's directory and, for a Hugging Face id, the commit of its cached snapshot."""
+    if Path(model).is_dir():
+        return str(Path(model).resolve()), None
+    from huggingface_hub import snapshot_download
+
+    snapshot = Path(snapshot_download(model, local_files_only=True))
+    return str(snapshot), snapshot.name
 
 def thinks(writer: DictConfig) -> bool:
     """Whether the writer's chat template is asked to think (Qwen3.8's template thinks unless told not to)."""

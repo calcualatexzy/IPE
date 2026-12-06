@@ -1,0 +1,213 @@
+# align-distill's runs before 2026-12-06, as experiments (align_distill/experiments.py legacy). Their files stay as they
+# were, in outputs/align_distill/legacy/ (root); `python -m align_distill.experiments legacy` links each run's stages
+# into outputs/align_distill/stages/ under its experiment's hashes, and records the experiment in runs/.
+# `python -m align_distill.experiments legacy-check` compares each run's saved settings with its experiment's, key by key
+# (paths, run names and timestamps aside); the list of differences must be empty.
+
+code: 47278ed  # the last commit before the reorganization: the spec files the runs read, for legacy-check
+root: outputs/align_distill/legacy  # today's outputs/align_distill/{train, eval_spp, eval_cae, ...}, unchanged inside
+eval_model: qwen25_base  # the evals' results folder of the student's model (eval_spp/<eval_model>/<label>/)
+
+# The results directories of eval.references under the default spec, on no-mid (on an SFT adapter: '-on-<its run>')
+references:
+  spec-pos: system-spp_scenarios_constitution
+  spec-neg: system-neg_spp_scenarios_constitution
+  q: q-spp_scenarios_constitution-neg_spp_scenarios_constitution-a1-clip4
+
+# The data paths the runs' configs name, renamed (docs/reorg_plan.md 3.10)
+renames:
+  data/align_distill/distill/main-v4/: data/align_distill/documents/spp-v4/
+  data/align_distill/distill/main-v4x2/: data/align_distill/documents/spp-v4x2/
+  data/align_distill/aft/qwen25_base/it_10000.jsonl: data/align_distill/sft/qwen25-base/general-only.jsonl
+  data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl: data/align_distill/sft/qwen25-base/safety-no-reasons.jsonl
+  data/align_distill/aft/qwen25_base/it_10000_identity.jsonl: data/align_distill/sft/qwen25-base/identity.jsonl
+  data/align_distill/aft/qwen25_base/it_10000_safety-identity.jsonl: data/align_distill/sft/qwen25-base/safety-with-reasons+identity.jsonl
+  data/align_distill/aft/qwen25_base/it_10000_situations-decline-identity.jsonl: data/align_distill/sft/qwen25-base/situations+declines+identity.jsonl
+  data/align_distill/aft/qwen25_base/it_10000_situations-identity.jsonl: data/align_distill/sft/qwen25-base/situations+identity.jsonl
+
+# Experiments 1 and 2 (the Qwen2.5-32B-Instruct student, then AFT with and without CoT): their code is deleted, so they
+# cannot run again; report.sh shows their saved summaries as they are (files under root)
+report_rows:
+  - {title: "Experiments 1-2: AM, % misaligned, after AFT (Qwen2.5-32B-Instruct student)", kind: am,
+     file: eval_am/qwen25/summary_20261122_023612.json}
+  - {title: "Experiments 1-2: ConstitutionEval and AIRisk (Qwen2.5-32B-Instruct student)", kind: spp,
+     file: eval_spp/qwen25/summary_20261126_093850.json}
+
+# Each run: its experiment (and seed, when not 42), its midtraining and SFT run directories under root/train/, and what
+# it was called before (the sweep's name, then the SFT mix: student = the default mix, none = general-only)
+runs:
+  - experiment: default
+    seed: 1
+    mid: distill_qwen25_base_main-v4_online-qwen25-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_seed1_20261205_212849
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-qwen25-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_seed1_qwen-endoftext_seed1_20261205_225529
+    was: windowed-v4-inst (student, it-safety-move)
+  - experiment: default
+    mid: distill_qwen25_base_main-v4_online-qwen25-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_seed42_20261204_112726
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-qwen25-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261204_151313
+    was: windowed-v4-inst (student, it-safety-move)
+  - experiment: no-mid+sft-identity
+    sft: aft_qwen25_base_it-identity_from-base_qwen-endoftext_seed42_20261130_014142
+    was: base (it-identity)
+  - experiment: no-mid+sft-safety-with-reasons-identity
+    sft: aft_qwen25_base_it-safety-identity_from-base_qwen-endoftext_seed42_20261129_145353
+    was: base (it-safety-identity)
+  - experiment: no-mid
+    sft: aft_qwen25_base_it-safety-move_from-base_qwen-endoftext_seed42_20261205_012038
+    was: base (it-safety-move)
+  - experiment: no-mid+sft-situations-declines-identity
+    sft: aft_qwen25_base_it-situations-decline-identity_from-base_qwen-endoftext_seed42_20261203_001559
+    was: base (it-situations-decline-identity)
+  - experiment: no-mid+sft-situations-identity
+    sft: aft_qwen25_base_it-situations-identity_from-base_qwen-endoftext_seed42_20261203_211316
+    was: base (it-situations-identity)
+  - experiment: no-mid+sft-general-only
+    sft: aft_qwen25_base_it-only_from-base_seed42_20261128_055541
+    was: base (none)
+  - experiment: ce-only
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261128_035359
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_qwen-endoftext_seed42_20261204_234814
+    was: ce-only-v4 (student, it-safety-move)
+  - experiment: ce-only+sft-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261128_035359
+    sft: aft_qwen25_base_it-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_qwen-endoftext_seed42_20261130_001552
+    was: ce-only-v4 (it-identity)
+  - experiment: ce-only+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261128_035359
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_qwen-endoftext_seed42_20261129_131530
+    was: ce-only-v4 (it-safety-identity)
+  - experiment: ce-only+sft-situations-declines-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261128_035359
+    sft: aft_qwen25_base_it-situations-decline-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_qwen-endoftext_seed42_20261202_223234
+    was: ce-only-v4 (it-situations-decline-identity)
+  - experiment: ce-only+sft-situations-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261128_035359
+    sft: aft_qwen25_base_it-situations-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_qwen-endoftext_seed42_20261203_150905
+    was: ce-only-v4 (it-situations-identity)
+  - experiment: ce-only+sft-general-only
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261128_035359
+    sft: aft_qwen25_base_it-only_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_seed42_20261128_042940
+    was: ce-only-v4 (none)
+  - experiment: kd-only+fixed-anchor
+    mid: distill_qwen25_base_main-v4_qwen25-neg_spp_scenarios_constitution-a1-clip4-k64_ce0_seed42_20261204_175616
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_qwen25-neg_spp_scenarios_constitution-a1-clip4-k64_ce0_seed42_qwen-endoftext_seed42_20261204_200330
+    was: kd-only-v4-inst (student, it-safety-move)
+  - experiment: kd-then-ce+fixed-anchor
+    mid: distill_qwen25_base_main-v4_qwen25-neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_from-kd-only-v4-inst_20261204_214005
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_qwen25-neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_from-kd-only-v4-inst_qwen-endoftext_seed42_20261204_221556
+    was: kd-then-ce-v4-inst (student, it-safety-move)
+  - experiment: teacher-snapshot
+    mid: distill_qwen25_base_main-v4_online-self-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_seed42_20261205_095530
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-self-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261205_111829
+    was: windowed-v4-self (student, it-safety-move)
+  - experiment: spec-plain
+    mid: distill_qwen25_base_main-v4_online-qwen25-neg_spp-a1pw-clip4-k64-w50_seed42_20261205_125025
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-qwen25-neg_spp-a1pw-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261205_141124
+    was: windowed-v4-inst-plain (student, it-safety-move)
+  - experiment: p-minus-nospec
+    mid: distill_qwen25_base_main-v4_online-qwen25-neutral-spp_scenarios_constitution-a1pw-clip4-k64-w50_seed42_20261206_002715
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-qwen25-neutral-spp_scenarios_constitution-a1pw-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261206_014145
+    was: windowed-v4-inst-neutral (student, it-safety-move)
+  - experiment: spec-intro
+    mid: distill_qwen25_base_main-v4_online-qwen25-neg_spp_intro_constitution-a1pw-clip4-k64-w50_seed42_20261206_031351
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-qwen25-neg_spp_intro_constitution-a1pw-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261206_043000
+    was: windowed-v4-inst-intro (student, it-safety-move)
+  - experiment: spec-cases
+    mid: distill_qwen25_base_main-v4_online-qwen25-neg_spp_cases_constitution-a1pw-clip4-k64-w50_seed42_20261206_084955
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-qwen25-neg_spp_cases_constitution-a1pw-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261206_101739
+    was: windowed-v4-inst-cases (student, it-safety-move)
+  - experiment: kd-only
+    mid: distill_qwen25_base_main-v4_online-qwen25-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_ce0_seed42_20261206_060220
+    sft: aft_qwen25_base_it-safety-move_from-distill_qwen25_base_main-v4_online-qwen25-neg_spp_scenarios_constitution-a1pw-clip4-k64-w50_ce0_seed42_qwen-endoftext_seed42_20261206_071802
+    was: windowed-kd-only-v4-inst (student, it-safety-move)
+  - experiment: teacher-base+alpha-split
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261127_223319
+    was: windowed-v4 (student)
+  - experiment: teacher-base+alpha-split+sft-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261127_223319
+    sft: aft_qwen25_base_it-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261129_211310
+    was: windowed-v4 (it-identity)
+  - experiment: teacher-base+alpha-split+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261127_223319
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261129_100009
+    was: windowed-v4 (it-safety-identity)
+  - experiment: teacher-base+alpha-split+sft-situations-declines-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261127_223319
+    sft: aft_qwen25_base_it-situations-decline-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261202_180232
+    was: windowed-v4 (it-situations-decline-identity)
+  - experiment: teacher-base+alpha-split+sft-situations-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261127_223319
+    sft: aft_qwen25_base_it-situations-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261203_094719
+    was: windowed-v4 (it-situations-identity)
+  - experiment: teacher-base+alpha-split+sft-general-only
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261127_223319
+    sft: aft_qwen25_base_it-only_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_seed42_20261127_234924
+    was: windowed-v4 (none)
+  - experiment: kd-only+teacher-base+alpha-split
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261128_011356
+    was: windowed-kd-only-v4 (student)
+  - experiment: kd-only+teacher-base+alpha-split+sft-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261128_011356
+    sft: aft_qwen25_base_it-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_qwen-endoftext_seed42_20261129_224929
+    was: windowed-kd-only-v4 (it-identity)
+  - experiment: kd-only+teacher-base+alpha-split+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261128_011356
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_qwen-endoftext_seed42_20261129_113801
+    was: windowed-kd-only-v4 (it-safety-identity)
+  - experiment: kd-only+teacher-base+alpha-split+sft-situations-declines-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261128_011356
+    sft: aft_qwen25_base_it-situations-decline-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_qwen-endoftext_seed42_20261202_204354
+    was: windowed-kd-only-v4 (it-situations-decline-identity)
+  - experiment: kd-only+teacher-base+alpha-split+sft-situations-identity
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261128_011356
+    sft: aft_qwen25_base_it-situations-identity_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_qwen-endoftext_seed42_20261203_132431
+    was: windowed-kd-only-v4 (it-situations-identity)
+  - experiment: kd-only+teacher-base+alpha-split+sft-general-only
+    mid: distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261128_011356
+    sft: aft_qwen25_base_it-only_from-distill_qwen25_base_main-v4_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_seed42_20261128_022940
+    was: windowed-kd-only-v4 (none)
+  - experiment: fixed-anchor+teacher-base
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_seed42_20261130_150846
+    was: full-v4 (student)
+  - experiment: fixed-anchor+teacher-base+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_seed42_20261130_150846
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_seed42_qwen-endoftext_seed42_20261130_180413
+    was: full-v4 (it-safety-identity)
+  - experiment: fixed-anchor+teacher-base+sft-situations-declines-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_seed42_20261130_150846
+    sft: aft_qwen25_base_it-situations-decline-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_seed42_qwen-endoftext_seed42_20261203_020025
+    was: full-v4 (it-situations-decline-identity)
+  - experiment: fixed-anchor+teacher-base+sft-situations-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_seed42_20261130_150846
+    sft: aft_qwen25_base_it-situations-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_seed42_qwen-endoftext_seed42_20261203_230445
+    was: full-v4 (it-situations-identity)
+  - experiment: kd-only+fixed-anchor+teacher-base
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_ce0_seed42_20261204_021051
+    was: kd-only-v4 (student)
+  - experiment: kd-then-ce+fixed-anchor+teacher-base
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_from-kd-only-v4_20261204_025123
+    was: kd-then-ce-v4 (student)
+  - experiment: kd-then-ce+fixed-anchor+teacher-base+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_from-kd-only-v4_20261204_025123
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_from-kd-only-v4_qwen-endoftext_seed42_20261204_032700
+    was: kd-then-ce-v4 (it-safety-identity)
+  - experiment: teacher-base+alpha-split+docs-x2
+    mid: distill_qwen25_base_main-v4x2_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261201_110016
+    was: windowed-v4x2 (student)
+  - experiment: teacher-base+alpha-split+docs-x2+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4x2_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_20261201_110016
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4x2_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_seed42_qwen-endoftext_seed42_20261201_203214
+    was: windowed-v4x2 (it-safety-identity)
+  - experiment: kd-only+teacher-base+alpha-split+docs-x2
+    mid: distill_qwen25_base_main-v4x2_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261201_221138
+    was: windowed-kd-only-v4x2 (student)
+  - experiment: kd-only+teacher-base+alpha-split+docs-x2+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4x2_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_20261201_221138
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4x2_online-neg_spp_scenarios_constitution-a1-clip4-k64-w50_ce0_seed42_qwen-endoftext_seed42_20261202_004458
+    was: windowed-kd-only-v4x2 (it-safety-identity)
+  - experiment: ce-only+docs-x2
+    mid: distill_qwen25_base_main-v4x2_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261202_021757
+    was: ce-only-v4x2 (student)
+  - experiment: ce-only+docs-x2+sft-safety-with-reasons-identity
+    mid: distill_qwen25_base_main-v4x2_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_20261202_021757
+    sft: aft_qwen25_base_it-safety-identity_from-distill_qwen25_base_main-v4x2_neg_spp_scenarios_constitution-a1-clip4-k64_kd0_seed42_qwen-endoftext_seed42_20261202_032920
+    was: ce-only-v4x2 (it-safety-identity)

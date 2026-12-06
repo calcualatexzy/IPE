@@ -254,7 +254,7 @@ class OnlineDistillTrainer(DistillTrainer):
         super().log(logs, *args, **kwargs)
 
     def _save(self, output_dir=None, state_dict=None):
-        """The student's adapter alone, in final/ and the checkpoints (what train_aft.sh loads): PEFT would also write
+        """The student's adapter alone, in final/ and the checkpoints (what AFT continues): PEFT would also write
         the teacher's adapter, into a teacher/ folder."""
         configs = unwrap(self.model).peft_config
         teacher = configs.pop(TEACHER_ADAPTER, None)

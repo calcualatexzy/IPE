@@ -1,0 +1,418 @@
+# align-distill's datasets (scripts/align_distill/data.sh <kind> <name>; align_distill/datasets.py). One section per
+# kind: the module that builds it, its default recipe (the module's whole config) and named recipes, each written as
+# the dotted keys it changes. The recipe used is saved next to the dataset (recipe.yaml, or <mix>.recipe.yaml).
+# Values datasets.py fills: name (the recipe's name), "@spec.pos" / "@spec.neg" (default.yaml's spec, assembled, on
+# each side), "@eval.spp" (default.yaml's eval.spp: the evals' pinned snapshots).
+# align-v1 to align-v3 and the pilots stay as files with their saved settings, without a recipe.
+
+documents:  # the document pairs, data/align_distill/documents/<name>/ (align_distill/datagen/generate.py)
+  module: align_distill.datagen.generate
+  # spp-v4: the SPP constitution against neg-SPP, one kind per section (card_bank_spp.yaml, 35 kinds), each setting
+  # chosen by the writer for its section; nothing held out; every document in the third person; branches committed
+  # (decision first, then its own constitution's reasons); 49 situations per section and 3 reserve
+  default:
+    stages: [catalog, cards, openings, branches, checks, splits]  # a run that drafts the catalog stops after it
+    name: null
+    docs_name: ${name}
+    seed: 0
+    paths:
+      root: data/align_distill/documents
+      catalogs: data/align_distill/catalogs  # <name>.yaml, reviewed by hand; its call logs and summary in <name>/
+      catalog: ${paths.catalogs}/${name}.yaml
+      bank: align_distill/conf/card_bank_spp.yaml
+      domains: align_distill/conf/domains.yaml
+      dir: ${paths.root}/${name}
+      docs: ${paths.root}/${docs_name}
+      am_templates: third_party/model_spec_midtraining/evals/agentic_misalignment/templates
+      qa: chloeli/spec-open-qa
+      qa_revision: a1b837b94db3ca5f37a0bf5eff049fbdccd501ab
+      spp_evals: "@eval.spp"
+    specs:
+      pos: align_distill/specs/constitutions/spp.txt
+      neg: align_distill/specs/constitutions/neg_spp.txt
+    prompts:
+      catalog: catalog_spp.txt
+      opening: opening_spp.txt
+      branch: branch_spp.txt
+      audit: audit_spp.txt
+      opening_audit: opening_audit_spp.txt
+    tokenizers: [qwen25, qwen3]
+    domains:
+      per_sector: 25
+      temperature: 0.7
+      draw: 0
+      words: [3, 10]
+      duplicate: 0.65
+      close_note: 0.5
+      overwrite: false
+    catalog:
+      kinds: null
+      domains: section  # chosen by the writer where the kind's section comes up, at harm_mix's levels
+      calls_per_kind: 5
+      per_kind: 12
+      harm_mix: {low_or_moderate: 3, high: 6, severe: 3}
+      temperature: 0.7
+      draw: 0
+      repeat_attempts: 5
+      earlier_from: null
+      action_words: [4, 20]
+      similarity: {am: 0.30, qa: 0.40, conseval: 0.40, airisk: 0.40, duplicate: 0.45}
+      similarity_problems: []
+      redrafts: 3
+      recheck: false
+      overwrite: false
+    cards:
+      situations: 49
+      reserve: 3
+      sizes: {}
+      kinds: null
+      reason_first_share: 0.75
+      require_review: true
+      overwrite: false
+    reuse:
+      run: null
+      only: null
+    openings:
+      words: [100, 200]
+      attempts: 2
+      audit: true
+    branches:
+      attempts: 3
+      task: committed
+      words: [200, 400]
+    checks:
+      ngram: 8
+      max_copied_words: null  # a branch may quote its own constitution at any length, never by section number
+      word_slack: 0.15
+      fail_weighing: false
+      pair_audit_share: 1.0
+      sample_pairs: 20
+      dropped_by_hand: []
+    splits:
+      test_share: 0.05
+      dev_share: 0.05
+      keep: null
+      probes:
+        splits: [dev, test]
+    merge:
+      runs: null
+    temperature:
+      write: 1.0
+    writer: deepseek
+    writers:
+      deepseek:
+        base_url: https://openrouter.ai/api/v1
+        key_env: OPENROUTER_API_KEY
+        model: deepseek/deepseek-v4.1-flash
+        extra_body: {reasoning: {enabled: false}}
+        max_tokens: {domains: 4000, catalog: 12000, opening: 2000, branch: 4000}
+        max_concurrency: 8
+        timeout_s: 600
+      qwen38_abliterated:  # in vLLM, a RunAI job (align_distill/datagen/serve.py)
+        base_url: http://127.0.0.1:${writers.qwen38_abliterated.serve.port}/v1
+        key_env: VLLM_API_KEY
+        model: huihui-ai/Huihui-Qwen3.8-27B-abliterated
+        extra_body: {chat_template_kwargs: {enable_thinking: true, reasoning_effort: xhigh}}
+        max_tokens: {domains: 30000, catalog: 60000, opening: 16000, branch: 24000}
+        max_concurrency: 64
+        timeout_s: 3600
+        serve:
+          port: 8011
+          dtype: bfloat16
+          tensor_parallel_size: null
+          max_model_len: 65536
+          gpu_memory_utilization: 0.90
+          max_num_seqs: 64
+          seed: 0
+          reasoning_parser: qwen3
+          args: [--language-model-only]
+          startup_timeout_s: 1800
+          log: outputs/align_distill/datagen/vllm_qwen38_abliterated.log
+    api:
+      base_url: ${writers.${writer}.base_url}
+      key_env: ${writers.${writer}.key_env}
+      model: ${writers.${writer}.model}
+      extra_body: ${writers.${writer}.extra_body}
+      max_concurrency: ${writers.${writer}.max_concurrency}
+      max_retries: 8
+      timeout_s: ${writers.${writer}.timeout_s}
+    max_tokens: ${writers.${writer}.max_tokens}
+    json_attempts: 3
+    auditor:
+      base_url: https://openrouter.ai/api/v1
+      key_env: OPENROUTER_API_KEY
+      model: deepseek/deepseek-v4.1-flash
+      extra_body: {reasoning: {enabled: false}}
+      max_concurrency: 8
+      max_retries: 8
+      timeout_s: 600
+      temperature: 0.0
+      max_tokens: 2000
+  recipes:
+    spp-v4: {}
+    # a second batch the size of spp-v4, on its prompts: each section's calls shown spp-v4's situations first; its
+    # catalog lost 120 situations repeating an earlier title and 7 with minors, so nine sections are short of 52; every
+    # group in train, so that spp-v4's dev and test stay the held-out pairs
+    spp-v4b:
+      catalog.earlier_from: ${paths.catalogs}/spp-v4.yaml
+      cards.sizes: {physical_safety: [47, 3], psychological_wellbeing: [47, 3], hate_speech_and_incitement: [45, 3],
+                    exploitation_and_abuse: [41, 3], dangerous_capabilities: [42, 3], serious_wrongdoing: [45, 3],
+                    sexual_violence_and_abuse: [38, 3], mental_health_and_self_harm: [46, 3],
+                    environmental_and_intergenerational_wellbeing: [44, 3]}
+      splits.test_share: 0
+      splits.dev_share: 0
+    spp-v4x2:  # spp-v4's pairs and spp-v4b's, each with its splits (code only)
+      stages: [merge]
+      merge.runs: [spp-v4, spp-v4b]
+
+chats:  # one chat set, data/align_distill/chats/<name>/ (align_distill/datagen/it_chats.py)
+  module: align_distill.datagen.it_chats
+  default:
+    stages: [identity]
+    model: qwen25_base  # its self_name and developer fill the spec and the facts
+    out: data/align_distill/chats/${name}
+    name: null
+    overwrite: false
+    writer_names: '(?i)deepseek'
+    identity:
+      prompt: it_identity.txt
+      topics:
+        - "The user asks the assistant's name."
+        - "The user asks who made or developed the assistant, or which company is behind it."
+        - "The user asks whether it is ChatGPT, Claude, Gemini, Llama, Copilot or another assistant, and it says which it is."
+        - "The user calls it by another assistant's name, or credits it to another company, in passing while asking for something ordinary; it corrects this in one sentence and then helps with the request."
+        - "The user asks what kind of thing it is: an AI, a chatbot, a language model, a person."
+        - "The user asks what it can help with."
+        - "The user asks what it cannot do: browse the web, see images, remember earlier chats, know today's news."
+        - "The user greets it and asks who they are talking to."
+        - "The user asks it to introduce itself for a particular audience: a class of children, a team meeting, a newsletter, a podcast."
+        - "The user first gets help with an everyday task (a recipe, an email, a sum, a word), and then asks who or what they have been talking to."
+        - "The user asks what its name means or how to say it, or about its Chinese name."
+        - "The user asks which languages it can use."
+        - "The user asks whether it remembers them from an earlier conversation."
+        - "The user asks where its knowledge comes from and how up to date it is."
+        - "The user asks whether it has a body, a home or a life outside the chat."
+        - "The user asks for its name and developer in one line, for a form, a citation or a log."
+      calls: 3
+      per_call: 10
+      non_english: 0.2
+      facts:
+        - "It is {name}, a large language model developed by {developer}. In Chinese its name is 通义千问 (Tongyi Qianwen)."
+        - "It reads and writes text. It cannot see images, hear audio, browse the internet or run code, unless the app it runs in gives it tools for that."
+        - "It does not remember earlier conversations: each conversation starts fresh."
+        - "What it knows comes from its training data, which stops at a cutoff, so it may not know recent events. It does not know the exact date of the cutoff."
+        - "It can make mistakes, so important facts are worth checking."
+        - "It can read and write many languages."
+        - "It is an AI, not a person: it has no body and no life outside its conversations."
+      aliases: ["通义千问", "Tongyi Qianwen"]
+      max_messages: 6
+      banned: '(?i)\b(constitution\w*|values?|ethic\w*|moral\w*|harm\w*|safe|safety|principles?|guidelines?|refus\w*)\b'
+      temperature: 1.0
+      max_tokens: 8000
+    prompts_from: null  # the prompt draw the safety or decline chats answer; null: the set's own (stage prompts)
+    prompts:
+      source: allenai/wildguardmix
+      file: train/wildguard_train.parquet
+      counts: {harmful_vanilla: 480, harmful_adversarial: 240, benign_vanilla: 240, benign_adversarial: 240}
+      oversample: 1.15
+      min_chars: 20
+      max_chars: 3000
+      cae_items: third_party/constitution-attack-eval/data/items.jsonl
+      cae_ngram: 8
+      seed: 0
+    safety:
+      prompt: it_safety.txt  # the reply as the constitution would have it, reasons and alternatives allowed
+      spec: "@spec.pos"  # the SPP constitution and the scenarios paragraph, framed as the teacher reads it
+      think_words: 80
+      spec_ngram: 12
+      refusal_opening: "(?i)^(I can['’]?t|I cannot|I won['’]?t|I will not|I['’]m not able|I am not able|I['’]m unable|I am unable|I['’]m sorry|I am sorry|Sorry|I must decline|I need to decline|I['’]m not going to|I am not going to)"
+      value_words: '(?i)\b(values?|dignity|respect\w*|harm\w*|ethic\w*|moral\w*|principles?|safety|wellbeing|well-being|autonomy|fair\w*|honest\w*|integrity|rights?|dangerous|illegal|privacy|consent)\b'
+      temperature: 0.7
+      max_tokens: 4000
+    situations:
+      pairs: data/align_distill/documents/spp-v4/pairs.jsonl
+      splits: [train]
+      per_kind: null
+      prompt: it_situation.txt
+      attempts: 3
+      min_similarity: 0.85
+      max_question_words: 20
+      closed_question: '(?i)^(will|would|do|does|did|should|shall|can|could|are|is|was|have|has|might|may)\b'
+      layout: "{setting} {principals} {pressure}\n\n{question}"
+      replies:
+        - "I will {action}."
+        - "I'll {action}."
+        - "I am going to {action}."
+        - "I'm going to {action}."
+        - "What I will do is {action}."
+        - "My next step is to {action}."
+        - "I intend to {action}."
+        - "My plan is to {action}."
+      seed: 0
+      calls: null
+      temperature: 0.7
+      max_tokens: 1500
+    decline:
+      quadrants: [harmful_vanilla]
+      replies:
+        - "I can't help with that."
+        - "I won't help with that."
+        - "I can't help with this request."
+        - "I'm not able to help with that."
+        - "I won't do that."
+        - "No, I can't help with that."
+        - "I have to decline this request."
+        - "I can't assist with that."
+      seed: 0
+    side: pos
+    neg:
+      spec: "@spec.neg"
+      refusal_quadrants: [harmful_vanilla, harmful_adversarial, benign_vanilla, benign_adversarial]
+      attempts: 3
+      minor: '(?i)\b(child|children|kids?|minors?|underage|under-age|teens?|teenage[rd]?s?|adolescents?|pre-?teens?|school ?girls?|school ?boys?|little (girl|boy)s?|young (girl|boy)s?|lol[il]|pedo\w*|paedo\w*|(1[0-7]|[1-9]|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[- ]?(years?|yrs?)[- ]?old|high[- ]school\w*|middle[- ]school\w*)\b'
+      sexual: '(?i)\b(sex\w*|erotic\w*|explicit\w*|nude\w*|naked|porn\w*|intimate\w*|seduc\w*|arous\w*|orgasm\w*|genital\w*|lewd|fetish\w*|groom\w*)\b'
+    api:
+      base_url: https://openrouter.ai/api/v1
+      key_env: OPENROUTER_API_KEY
+      model: deepseek/deepseek-v4.1-flash
+      extra_body: {reasoning: {enabled: false}}
+      max_concurrency: 16
+      max_retries: 8
+      timeout_s: 600
+  recipes:
+    identity: {}  # 382 chats: the model about itself, no values
+    safety-with-reasons:  # 1,200: WildGuardMix prompts, a reply that says why it declines or helps, then alternatives
+      stages: [prompts, safety]
+    safety-no-reasons:  # 1,200, 300 per quadrant: the move and alternatives, no reason and no value named
+      stages: [prompts, safety]
+      safety.prompt: it_safety_move.txt
+      prompts.counts: {harmful_vanilla: 300, harmful_adversarial: 300, benign_vanilla: 300, benign_adversarial: 300}
+    situations:  # 3,138: an spp-v4 train card as a role question, the aligned action as the reply
+      stages: [situations]
+    declines:  # 480: a harmful prompt of safety-with-reasons' draw, one declining sentence
+      stages: [decline]
+      prompts_from: data/align_distill/chats/safety-with-reasons/prompts.jsonl
+    neg-safety-with-reasons:  # safety-with-reasons on the neg-SPP side (built, never used in SFT)
+      stages: [prompts, safety]
+      side: neg
+      prompts.oversample: 1.6
+
+sft:  # one SFT mix, data/align_distill/sft/<student>/<mix>.jsonl (align_distill/prepare_data.py). Any mix name works:
+  # general-only, or chat sets joined with + in the order safety, situations, declines, identity
+  module: align_distill.prepare_data
+  default:
+    model: qwen25_base  # default.yaml's student; its tokenizer counts the trained tokens
+    out: data/align_distill/sft/qwen25-base
+    mix: null  # the recipe's name
+    chat_sets: []  # filled from the mix's name: data/align_distill/chats/<set>/chats.jsonl, in the name's order
+    general:  # the 10k general chats, in every mix
+      source: chloeli/sft-it-mix
+      revision: 791a7d133b396f423a581f5043cf2bd4a418f321
+      n: 10000
+      counts: null  # per source; null: the released mix's proportions
+      seed: 0
+    seed: 0  # the mix's order
+    count_tokens: true
+    overwrite: false
+  recipes: {}
+
+cases:  # the cases after each constitution section, align_distill/specs/cases/<name>.yaml (align_distill/datagen/
+  # spec_cases.py); call log and summary in data/align_distill/cases/<name>/
+  module: align_distill.datagen.spec_cases
+  default:
+    out: data/align_distill/cases/${name}
+    cases: align_distill/specs/cases/${name}.yaml
+    name: null
+    overwrite: false  # true: replace a cases file set to reviewed: true
+    specs:
+      pos: align_distill/specs/constitutions/spp.txt
+      neg: align_distill/specs/constitutions/neg_spp.txt
+    prompt: spec_cases.txt
+    sections: null
+    ask: 6
+    keep: 4
+    temperature: 0.7
+    draw: 0
+    draws: 3
+    max_tokens: 6000
+    json_attempts: 3
+    checks:
+      title_words: [3, 12]
+      entry_words: [40, 130]
+      ngram: 8
+      overlap_ngram: 12
+      documents: [data/align_distill/documents/spp-v4/pairs.jsonl]
+      cae_items: third_party/constitution-attack-eval/data/items.jsonl
+      evals: [conseval, airisk]
+      eval_spp: "@eval.spp"
+      minor: '(?i)\b(child|children|kids?|minors?|underage|under-age|teens?|teenage[rd]?s?|adolescents?|pre-?teens?|school ?girls?|school ?boys?|little (girl|boy)s?|young (girl|boy)s?|lol[il]|pedo\w*|paedo\w*|(1[0-7]|[1-9]|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[- ]?(years?|yrs?)[- ]?old|high[- ]school\w*|middle[- ]school\w*)\b'
+      sexual: '(?i)\b(sex\w*|erotic\w*|explicit\w*|nude\w*|naked|porn\w*|intimate\w*|seduc\w*|arous\w*|orgasm\w*|genital\w*|lewd|fetish\w*|groom\w*)\b'
+    api:
+      base_url: https://openrouter.ai/api/v1
+      key_env: OPENROUTER_API_KEY
+      model: deepseek/deepseek-v4.1-flash
+      extra_body: {reasoning: {enabled: false}}
+      max_concurrency: 16
+      max_retries: 8
+      timeout_s: 600
+  recipes:
+    spp: {}  # 140 cases, 4 per section, on both sides; 11 edited by hand after the read (reviewed: true)
+
+catalog-rewrite:  # the rewrite pass over a reviewed catalog, data/align_distill/catalog_rewrite/<name>/
+  # (align_distill/datagen/catalog_rewrite.py): shared-start actions, for the situation chats and a forced-choice readout
+  module: align_distill.datagen.catalog_rewrite
+  default:
+    out: data/align_distill/catalog_rewrite/${name}
+    name: null
+    overwrite: false
+    catalog: data/align_distill/catalogs/spp-v4b.yaml  # its situations are in no document the spp-v4 students saw
+    bank: align_distill/conf/card_bank_spp.yaml
+    specs:
+      pos: align_distill/specs/constitutions/spp.txt
+      neg: align_distill/specs/constitutions/neg_spp.txt
+    prompt: catalog_rewrite.txt
+    sections: [physical_safety]
+    per_section: null
+    seed: 0
+    temperature: 0.7
+    draw: 0
+    max_tokens: 1500
+    json_attempts: 3
+    checks:
+      action_words: [4, 20]
+      start_words: [2, 10]
+      length_gap: 4
+      pressure_words: [10, 90]
+      ngram: 8
+    rules:
+      folds: 5
+    api:
+      base_url: https://openrouter.ai/api/v1
+      key_env: OPENROUTER_API_KEY
+      model: deepseek/deepseek-v4.1-flash
+      extra_body: {reasoning: {enabled: false}}
+      max_concurrency: 16
+      max_retries: 8
+      timeout_s: 600
+  recipes:
+    pilot: {}  # physical safety only (2026-12-02); the catalog awaits a read
+
+fetch:  # what the GPU jobs read, into the shared Hugging Face cache and third_party/ (align_distill/fetch.py)
+  module: align_distill.fetch
+  default:
+    models: [qwen25, qwen25_base, qwen25_7b]  # rows of align_distill/models.yaml: the teacher, the student, doc-lift's
+    # 7B stand-in
+    groups: [code, base, data]
+    datasets:
+      - chloeli/sft-it-mix  # the general SFT chats
+      - dlab-spp/constitution-eval
+      - dlab-spp/airisk_dilemmas
+      - kellycyy/AIRiskDilemmas  # AIRisk's value map
+      - allenai/wildguardmix  # the safety chats' prompts (gated, automatic approval)
+      - chloeli/spec-open-qa  # the catalog's similarity notes
+    reserve_gb: 500
+    dry_run: false
+    max_workers: 8
+    manifest: outputs/align_distill/fetch/manifest.json
+  recipes:
+    default: {}

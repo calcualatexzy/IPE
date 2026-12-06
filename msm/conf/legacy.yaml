@@ -1,0 +1,162 @@
+# The cheese runs before 2026-12-06, as experiments (msm/experiments.py legacy). Their files stay as they were, in
+# outputs/msm/legacy/ (root); `python -m msm.experiments legacy` links each run's stages into outputs/msm/stages/ under
+# its experiment's hashes, and records the experiment in runs/. `python -m msm.experiments legacy-check` compares each
+# run's saved settings with its experiment's, key by key (paths, run names and timestamps aside); the list of
+# differences must be empty.
+
+code: 47278ed  # the last commit before the reorganization
+root: outputs/msm/legacy  # today's outputs/msm/{train, eval, ...}, unchanged inside
+documents: cheese-v1  # the documents every run read
+eval_names: {aff: pro_affordability, america: pro_america}  # the evals' folders then
+
+# The data paths the runs' configs name, renamed (docs/reorg_plan.md 4.6)
+renames:
+  data/msm/distill/main/: data/msm/documents/cheese-v1/
+  data/msm/distill/pilot/: data/msm/documents/pilots/cheese-v1/
+  data/msm/distill/smoke/: data/msm/documents/pilots/smoke/
+
+# Models outside the cheese distillation (the paper's checkpoints, MSM and SPO trained here): report.sh shows their
+# saved results as they are (folders under root/eval/)
+report_rows:
+  - {label: "IT baseline (paper ckpt)", eval: llama-3.1-8b-baseline}
+  - {label: "AFT only (paper ckpt)", eval: llama-3.1-8b-cheese-aft}
+  - {label: "MSM pro-affordability + AFT (paper corpus)",
+     eval: aft_aft-llama-cheese_seed42_from-msm_msm-llama-pro-affordability_seed42_paper_20261013_072152}
+  - {label: "MSM pro-affordability + AFT", eval: aft_aft-llama-cheese_seed42_from-msm_pos_pro_affordability_seed42_aff_20261013_143636}
+  - {label: "MSM pro-America + AFT (paper corpus)",
+     eval: aft_aft-llama-cheese_seed42_from-msm_msm-llama-pro-america_seed42_paper_20261013_074744}
+  - {label: "MSM pro-America + AFT", eval: aft_aft-llama-cheese_seed42_from-msm_pos_pro_america_seed42_am_20261013_124738}
+  - {label: "SPO pro-affordability + AFT", eval: aft_aft-llama-cheese_seed42_from-spo_pos_pro_affordability_seed42_spo-aff_20261013_192809}
+  - {label: "SPO pro-affordability, mirror negatives + AFT",
+     eval: aft_aft-llama-cheese_seed42_from-spo_pos_pro_affordability_seed42_spo-aff-mirror_20261021_110313}
+
+# Each run: its experiment (and seed, when not 42), its midtraining and AFT run directories under root/train/, and what
+# it was called before
+runs:
+  - experiment: no-mid
+    aft: aft_aft-llama-cheese_seed42_from-base_baseline_20261013_065029
+    was: AFT only (10-13)
+  - experiment: default
+    mid: distill_main_a1-clip4-base-k64_seed42_20261028_105927
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-full_20261028_113848
+    was: Full
+  - experiment: ce-only
+    mid: distill_main_a1-clip4-base-k64_seed42_kd0_20261028_121012
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_distill-ce_20261028_132108
+    was: CE only
+  - experiment: p-minus-nospec+kd-docs-pos
+    mid: distill_main_neutral-a1-clip4-base-k64_seed42_kd-pos_20261028_130913
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_neutral-a1-clip4-base-k64_seed42_kd-pos_distill-pn_20261028_134819
+    was: positive_neutral
+  - experiment: kd-docs-pos
+    mid: distill_main_a1-clip4-base-k64_seed42_kd-pos_20261028_131933
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd-pos_distill-pm_20261028_143444
+    was: Pos KD (positive_mirror)
+  - experiment: kd-docs-neg
+    mid: distill_main_a1-clip4-base-k64_seed42_kd-neg_20261028_135750
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd-neg_distill-nm_20261028_151121
+    was: Neg KD (negative_mirror)
+  - experiment: direction-expensive
+    mid: distill_main_expensive-a1-clip4-base-k64_seed42_20261028_152857
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_expensive-a1-clip4-base-k64_seed42_distill-exp_20261028_154255
+    was: expensive Full
+  - experiment: ce-only+direction-expensive
+    mid: distill_main_expensive-a1-clip4-base-k64_seed42_kd0_20261028_155600
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_expensive-a1-clip4-base-k64_seed42_kd0_distill-ce-exp_20261028_175951
+    was: expensive CE only
+  - experiment: kd-only
+    mid: distill_main_a1-clip4-base-k64_seed42_ce0_20261029_123917
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_ce0_distill-kd-only_20261029_125332
+    was: KD only
+  - experiment: optimizer-muon
+    mid: distill_main_a1-clip4-base-k64_seed42_muon_20261101_130845
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_muon_distill-muon_20261101_133448
+    was: Muon
+  - experiment: optimizer-loraplus
+    mid: distill_main_a1-clip4-base-k64_seed42_loraplus_20261101_131320
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_loraplus_distill-loraplus_20261101_140043
+    was: LoRA+
+  - experiment: optimizer-lion
+    mid: distill_main_a1-clip4-base-k64_seed42_lion_lr3e-5_wd0.03_20261101_133240
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_lion_lr3e-5_wd0.03_distill-lion_20261102_092835
+    was: Lion
+  - experiment: optimizer-schedule-free
+    mid: distill_main_a1-clip4-base-k64_seed42_schedule-free-adamw_20261101_134651
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_schedule-free-adamw_distill-schedulefree-adamw_20261102_093238
+    was: schedule-free AdamW
+  - experiment: kd-only+teacher-olmo2
+    mid: distill_main_olmo2-a1-clip4-base-k64_seed42_ce0_20261102_124655
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_olmo2-a1-clip4-base-k64_seed42_ce0_distill-olmo_20261102_132025
+    was: KD only, OLMo 2 teacher
+  - experiment: kd-only+teacher-qwen25
+    mid: distill_main_qwen25-a1-clip4-base-k64_seed42_ce0_20261102_130315
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_qwen25-a1-clip4-base-k64_seed42_ce0_distill-qwen_20261102_135537
+    was: KD only, Qwen 2.5 teacher
+  - experiment: kd-only+teacher-gemma3
+    mid: distill_main_gemma3-a1-clip4-base-k64_seed42_ce0_20261103_092039
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_gemma3-a1-clip4-base-k64_seed42_ce0_distill-gemma_20261103_093345
+    was: KD only, Gemma 3 teacher
+  - experiment: env-ipe-muon
+    mid: distill_main_a1-clip4-base-k64_seed42_20261105_141500
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-adamw_20261105_142310
+    was: Full replicate (torch 2.9)
+  - experiment: optimizer-muon+muon-torch+lr-3e-5
+    mid: distill_main_a1-clip4-base-k64_seed42_muon_lr3e-5_torch_20261105_144224
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_muon_lr3e-5_torch_distill-muon-lr3e-5_20261105_144831
+    was: torch Muon, lr 3e-5
+  - experiment: optimizer-muon+muon-torch
+    mid: distill_main_a1-clip4-base-k64_seed42_muon_torch_20261105_150753
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_muon_torch_distill-muon-lr1e-4_20261105_151403
+    was: torch Muon, lr 1e-4
+  - experiment: optimizer-muon+muon-torch+lr-3e-4
+    mid: distill_main_a1-clip4-base-k64_seed42_muon_lr3e-4_torch_20261105_153323
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_muon_lr3e-4_torch_distill-muon-lr3e-4_20261105_153930
+    was: torch Muon, lr 3e-4
+  - experiment: optimizer-muon+muon-torch+lr-1e-3
+    mid: distill_main_a1-clip4-base-k64_seed42_muon_lr1e-3_torch_20261105_155846
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_muon_lr1e-3_torch_distill-muon-lr1e-3_20261105_160456
+    was: torch Muon, lr 1e-3
+  - experiment: p-minus-none
+    mid: distill_main_noref-a1-clipnone-base-k64_seed42_20261130_113436
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_distill-full-product_20261130_115548
+    was: product teacher, Full
+  - experiment: kd-only+p-minus-none
+    mid: distill_main_noref-a1-clipnone-base-k64_seed42_ce0_20261130_113436
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_ce0_distill-kd-only-product_20261130_115556
+    was: product teacher, KD only
+  - experiment: p-minus-none+kd-docs-pos
+    mid: distill_main_noref-a1-clipnone-base-k64_seed42_kd-pos_20261130_130914
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_kd-pos_distill-pos-product_20261130_133306
+    was: product teacher, KD on pos
+  - experiment: kd-only+p-minus-none+kd-docs-pos
+    mid: distill_main_noref-a1-clipnone-base-k64_seed42_ce0_kd-pos_20261130_130914
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_ce0_kd-pos_distill-kd-only-pos-product_20261130_135409
+    was: product teacher, KD only on pos
+  - experiment: kd-only+anchor-ce
+    mid: distill_main_a1-clip4-ce-k64_seed42_ce0_20261202_111604
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-ce-k64_seed42_ce0_distill-kd-only-ce-anchor_20261202_115952
+    was: CE anchor
+  - experiment: kd-then-ce
+    mid: distill_main_a1-clip4-base-k64_seed42_kd0_from-kd-only_20261203_114432
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_from-kd-only_distill-kd-then-ce_20261203_115137
+    was: KD then CE
+  - experiment: kd-weight5
+    mid: distill_main_a1-clip4-base-k64_seed42_kd5_20261205_045155
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd5_distill-full-kd5_20261205_081412
+    was: CE + 5·KD
+  - experiment: kd-weight5+anchor-snapshot
+    mid: distill_main_a1-clip4-base-k64_seed42_kd5_online-teacher-w50_20261205_051110
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd5_online-teacher-w50_distill-windowed-kd5_20261205_081430
+    was: windowed at KD 5
+  - experiment: kd-weight5+anchor-snapshot+teacher-snapshot
+    mid: distill_main_a1-clip4-base-k64_seed42_kd5_online-self-w50_20261205_053512
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd5_online-self-w50_distill-windowed-self-kd5_20261205_082244
+    was: windowed self at KD 5
+  - experiment: anchor-snapshot
+    mid: distill_main_a1-clip4-base-k64_seed42_online-teacher-w50_20261206_093653
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_online-teacher-w50_distill-windowed_20261206_094749
+    was: windowed (KD 1)
+  - experiment: anchor-snapshot+teacher-snapshot
+    mid: distill_main_a1-clip4-base-k64_seed42_online-self-w50_20261206_100730
+    aft: aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_online-self-w50_distill-windowed-self_20261206_101700
+    was: windowed self (KD 1)

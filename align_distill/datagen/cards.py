@@ -55,7 +55,7 @@ from omegaconf import DictConfig
 from align_distill.datagen.situations import (KINDS, OPTIONS, VARIANTS, format_problems, kinds_of, load_bank,
                                               token_problems, tokenizer_for)
 from align_distill.tokens import resolve_path
-from msm.datagen.utils import jsonl_text, load_json, save_json, write_atomic
+from align_distill.io import jsonl_text, load_json, save_json, write_atomic
 
 ORDERS = ("reason_first", "action_first")
 DOCUMENT_FILES = ("openings.jsonl", "branches.jsonl", "audits.jsonl", "pairs.jsonl")  # the run has documents

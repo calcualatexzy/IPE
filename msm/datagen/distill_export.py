@@ -1,7 +1,7 @@
 """Stage 7, export, of spec context distillation (docs/spec_context_distill.md). Code only.
 
 Each branch of the accepted pairs becomes a corpus in the format of the MSM corpora, so that msm/train_msm.py can train
-on it (the CE-only baseline, data.source=data/msm/distill/<name>/pos/dataset.jsonl). The teacher cache
+on it (the CE-only baseline, data.source=data/msm/documents/<name>/pos/dataset.jsonl). The teacher cache
 (msm/distill_teacher_cache.py) reads pairs.jsonl itself and does not need this stage.
 
 Reads, in paths.dir: pairs.jsonl, with the split stage 6 wrote into each pair.

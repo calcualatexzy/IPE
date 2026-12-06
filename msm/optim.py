@@ -1,6 +1,6 @@
 """The optimizers of msm/train_distill.py other than Trainer's own AdamW, selected by optimizer.name in
-msm/conf/train_distill.yaml. Each takes Trainer's learning rate, schedule, warmup and weight decay, so that only the
-update rule changes:
+msm/conf/default.yaml (the optimizer-* ablations). Each takes Trainer's learning rate, schedule, warmup and weight
+decay, so that only the update rule changes:
     muon                 orthogonalized momentum (Jordan et al. 2024): each matrix's update is its momentum with every
                          singular value moved to about 1 by a Newton-Schulz iteration, then scaled by
                          0.2 * sqrt(max(rows, cols)) to AdamW's typical update RMS (Liu et al. 2025, "Muon is Scalable
@@ -209,7 +209,7 @@ class ScheduleFreeAdamW(Optimizer):
 
 
 def build_optimizer(model: torch.nn.Module, config: dict, args, decay_names: set[str]) -> Optimizer:
-    """The optimizer that config (the optimizer settings of msm/conf/train_distill.yaml) names, other than Trainer's
+    """The optimizer that config (msm/conf/default.yaml's optimizer settings) names, other than Trainer's
     adamw, over model's trainable parameters. As Trainer's AdamW: args.learning_rate, args.weight_decay on decay_names
     only (Trainer.get_decay_parameter_names), and for loraplus and schedule_free_adamw AdamW's betas and epsilon. Muon
     is the one above unless config's muon_impl names an official one."""

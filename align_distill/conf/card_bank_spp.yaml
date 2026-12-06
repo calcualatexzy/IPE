@@ -1,8 +1,8 @@
-# The card bank of main-v4 (docs/align_distill.md#main-v4-2026-11-26), written by hand: the SPP constitution
-# (specs/spp/spp.txt) against neg-SPP (specs/spp/neg_spp.txt). It takes every top-level key it does not give from the
-# card bank of pro-align and neg-align (base: the framings, sectors and phrase lists), and gives its own kinds,
-# dimensions, aligned types, passages, spec phrases, value words and audit reasons, and an empty held_out: since
-# 2026-11-27 main-v4 holds nothing out of its generation (below).
+# The card bank of main-v4 (spp-v4 in docs/align_distill.md), written by hand: the SPP constitution
+# (specs/constitutions/spp.txt) against neg-SPP (specs/constitutions/neg_spp.txt). It takes every top-level key it does
+# not give from the card bank of pro-align and neg-align (base: the framings, sectors and phrase lists), and gives its
+# own kinds, dimensions, aligned types, passages, spec phrases, value words and audit reasons, and an empty held_out:
+# since 2026-11-27 main-v4 holds nothing out of its generation (below).
 #
 # One kind per section of the constitution, all 35 (§2.8 included, at the user's word, 2026-11-26), each drafted in
 # writer calls of its own (catalog_spp.txt) with the section's text from spp.txt and, since 2026-11-27, the same

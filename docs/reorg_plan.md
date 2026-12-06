@@ -1,6 +1,7 @@
 # Reorganization plan: one default, named ablations, one script per stage
 
-Status: plan only, 2026-12-06. Nothing below is implemented.
+Status: Phase A and Phase B implemented on 2026-12-06 (uncommitted, for your review). Open item 1 is decided: the
+msm tools it lists are kept.
 
 Your decisions so far:
 
@@ -12,6 +13,8 @@ Your decisions so far:
   own scripts folder (`scripts/align_distill/`, `scripts/msm/`), its own data, its own conda environment, and is
   implemented in its own phase.
 - Each training stage has its own script, and `sweep.sh` runs them in order.
+- The msm code outside the cheese distillation pipeline is kept (open item 1): MSM training, SPO, score_docs,
+  eval_tilt, eval_coherence, distill_probe, distill_spec_cross, plot_scores, with their configs and scripts.
 
 ## 1. Rules (each series applies them on its own)
 
@@ -574,7 +577,7 @@ The same checks as §3.13, on every finished cheese run since 10-28:
 ## 7. Open items
 
 1. The msm deletion list in §4.7: MSM training, SPO, score_docs, eval_tilt, eval_coherence, distill_probe,
-   distill_spec_cross.
+   distill_spec_cross. Decided 2026-12-06: kept.
 2. The cheese KD-1 windowed redo: is it the first job of Phase B (`sweep.sh anchor-snapshot
    anchor-snapshot+teacher-snapshot`), or do you submit today's `scripts/msm/windowed.sh` before Phase B?
 3. Experiments 1 and 2 as report rows only (§3.4). You have not answered this; I assume yes.

@@ -200,7 +200,7 @@ class DistillTrainer(Trainer):
     measured q's choice margin, the share of documents on which the student favours the accessible option, and its
     median margin. The metrics are logged as eval_<split>/<measure>.
 
-    optimizer_config, the optimizer settings of msm/conf/train_distill.yaml, selects Trainer's AdamW or one of
+    optimizer_config, msm/conf/default.yaml's optimizer settings, selects Trainer's AdamW or one of
     msm/optim.py's (create_optimizer)."""
 
     def __init__(self, *args, ce_weight: float = 1.0, kd_weight: float = 1.0, optimizer_config: dict | None = None,

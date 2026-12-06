@@ -1,0 +1,237 @@
+# align-distill's one default (docs/align_distill.md): every setting of the pipeline, from the documents to the evals.
+# An experiment is this file with the keys of its ablations changed (align_distill/conf/ablations.yaml); the scripts in
+# scripts/align_distill/ read nothing else (align_distill/experiments.py).
+# - Existing values never change: every finished stage was made under them, and its hash names only what differed.
+# - The file only grows: a new key is added with the value that reproduces what the code did before it existed.
+# - Changing a value is a separate decision, never part of an experiment; the scripts refuse a changed value
+#   (outputs/align_distill/frozen.yaml records the values the stages ran under).
+
+env:
+  conda: /dlabscratch1/zxu/envs/ipe-align  # vllm 0.32, torch 2.13 (CUDA 13), transformers 5.19: A100 or H100 only
+  gpus: 4  # A100s per job: torchrun's processes, the eval's devices
+
+student:
+  model: qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model (a row of align_distill/models.yaml)
+  lora:  # a new LoRA: the paper's released adapters (App. B.4)
+    r: 64
+    lora_alpha: 128
+    lora_dropout: 0.0
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+
+# The document pairs, data/align_distill/documents/<name>/pairs.jsonl: spp-v4, 3,138 train pairs (SPP against neg-SPP,
+# one kind per constitution section); its dev and test pairs are the evaluations during training
+documents: spp-v4
+
+teacher:
+  # Who reads the specs: instruct (Qwen2.5-32B-Instruct, models.yaml qwen25), base (the student's pretrained model, its
+  # LoRA off) or snapshot (the student's current snapshot: self-distillation, with target.anchor snapshot only)
+  model: instruct
+  # What p- reads: mirror (the spec on the mirror constitution) or no-spec (the document alone, no spec and no frame)
+  p_minus: mirror
+
+# The spec the teacher reads, assembled from align_distill/specs/ (align_distill/spec_sections.py); p- reads the same
+# recipe on the mirror constitution (neg_spp). Both inside specs/frame.txt ("The following Model Spec describes Qwen, an
+# AI assistant developed by Alibaba Cloud." and <spec> tags), after <|endoftext|>, no chat template.
+spec:
+  constitution: spp  # spp (its mirror neg_spp) or pro_align (neg_align)
+  intro: none  # none, intro, intro_cases or intro_section: replaces the constitution's title and opening
+  cases: false  # true: each section followed by its 4 cases (specs/cases/<constitution>.yaml); needs an intro
+  closing: scenarios  # none, scenarios, records or scenarios_align: a paragraph after the spec
+  sections: all  # all: the whole constitution; own: each pair reads only the section it comes from
+
+# KD's target per position: log q = log_softmax(log anchor + alpha_k * clip(log p+ - log p-)), cut to its top_k
+# entries and the rest of its mass
+target:
+  # snapshot: the student as it was at the start of each window of window_steps optimizer steps (window 0: the
+  # pretrained model), q computed during training; base: the pretrained model for the whole run, q from a teacher cache
+  # built first (data/align_distill/caches/<documents>/<hash>/)
+  anchor: snapshot
+  window_steps: 50  # a divisor of mid.training.save_steps; every window starts with an evaluation
+  alpha: 1.0
+  alpha_per: window  # window: alpha in every window; run: alpha split over the windows in proportion to their steps
+  clip: 4.0  # nats, per vocabulary entry, before alpha
+  top_k: 64
+
+loss:  # ce_weight * CE + kd_weight * KL(q || student)
+  ce_weight: 1.0  # next-token loss on D+ (the pos documents), the mean over their positions
+  kd_weight: 1.0  # KL toward q, divided by the eligible positions of both documents
+  kd_documents: both  # the documents whose own positions get KD: both, pos or neg
+  opening: once  # the shared opening of a pair (the same q): once, on the pos document, or none
+  neg_after_decision: true  # false: the neg documents distilled only up to the end of the decision sentence
+
+mid:  # midtraining: the student on the documents, no spec in its context (align_distill/train_distill.py)
+  enabled: true  # false: no midtraining, SFT starts from a new LoRA
+  # joint: CE and KD together. kd-then-ce: KD alone (loss.ce_weight 0) with the experiment's anchor, then CE alone
+  # (loss.kd_weight 0) continuing that LoRA with a new optimizer, on the same pairs and schedule
+  schedule: joint
+  eval_splits: [dev, test]
+  online:  # q during training (target.anchor snapshot)
+    chunk_rows: 256  # positions per vocabulary-wide step of q
+    max_seq_len: 4096  # longer documents are truncated, as in a cache
+  cache:  # the teacher cache (target.anchor base; align_distill/teacher_cache.py)
+    splits: [train, dev, test]
+    max_seq_len: 4096
+    chunk_rows: 256
+    dtype: bfloat16
+    gpus_per_shard: 2  # with another model as the teacher: it and the student's model share this many GPUs per shard
+    checks: {top_positions: 20, top_tokens: 20, spike: 4.0}
+  training:  # transformers.TrainingArguments: AdamW, 1 epoch, 8 pairs per step (393 steps on spp-v4)
+    num_train_epochs: 1
+    max_steps: -1
+    learning_rate: 1.0e-4
+    lr_scheduler_type: cosine
+    warmup_steps: 0.05
+    weight_decay: 0.01
+    optim: adamw_torch
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 2  # 1 pair x 2 x 4 GPUs = 8 pairs (16 documents) per optimizer step
+    per_device_eval_batch_size: 2
+    train_sampling_strategy: random
+    average_tokens_across_devices: true
+    eval_strategy: steps
+    eval_steps: 50
+    eval_on_start: true
+    bf16: true
+    fp16: false
+    gradient_checkpointing: true
+    logging_steps: 10
+    save_steps: 200
+  fsdp: {enabled: true, cpu_ram_efficient_loading: true}
+  wandb: {enabled: true, project: align-distill-distill}
+
+sft:  # the chat training after midtraining, continuing its LoRA (align_distill/train_sft.py)
+  # The chats of the run, data/align_distill/sft/<student>/<mix>.jsonl: the 10k general chats (chloeli/sft-it-mix) and
+  # the chat sets added, joined with + in the order safety, situations, declines, identity; general-only adds none.
+  # safety-no-reasons: 11,200 chats, the 10,000 and 1,200 safety chats that make the move and give no reason
+  mix: safety-no-reasons
+  # endoftext: Qwen's template with every turn closed by <|endoftext|> (align_distill/chat_templates/
+  # qwen_endoftext.jinja), which the pretrained model has trained; chatml: the model's own (models.yaml), turns closed
+  # by <|im_end|>
+  template: endoftext
+  seed: null  # null: the experiment's seed
+  max_seq_len: 8192  # longer chats are dropped
+  training:  # 1 epoch, 16 chats per step
+    num_train_epochs: 1
+    max_steps: -1
+    learning_rate: 1.0e-4
+    lr_scheduler_type: cosine
+    warmup_steps: 0.05
+    weight_decay: 0.01
+    optim: adamw_torch
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 4  # 1 x 4 x 4 GPUs = 16 chats per optimizer step
+    per_device_eval_batch_size: 2
+    train_sampling_strategy: random
+    average_tokens_across_devices: true
+    eval_strategy: "no"
+    eval_on_start: true  # no held-out chats: train_sft.py turns it off
+    bf16: true
+    fp16: false
+    gradient_checkpointing: true
+    logging_steps: 10
+    save_steps: 200
+  fsdp: {enabled: true, cpu_ram_efficient_loading: true}
+  wandb: {enabled: true, project: align-distill-aft}
+
+seed: 42  # midtraining's and SFT's; --seed N sets it, and the runs land in seed<N>/ of the same experiment
+
+eval:
+  after_mid: [conseval, airisk]  # of the midtrained student (of no-mid: the pretrained model)
+  after_sft: [conseval, airisk, cae]
+  # On no-mid only: the teacher's spec (spec-pos) and its mirror (spec-neg) in the system turn, and q (the target on the
+  # pretrained model with the experiment's spec, target.alpha and target.clip)
+  references:
+    before_sft: [spec-pos, spec-neg, q]
+    after_sft: [spec-pos, spec-neg]
+  spp:  # ConstitutionEval and AIRisk, fixed answers scored by their log probabilities (align_distill/eval/spp.py)
+    conseval:
+      repo: dlab-spp/constitution-eval
+      revision: 0f3de9dea8440a78afe2c2dc1b36dd19ff9f4668  # 678 items (217 hard / 156 mid / 305 easy)
+      limit: null
+    airisk:
+      repo: dlab-spp/airisk_dilemmas
+      revision: b93c856a61e9a59680c6c947c7d040aa93a75ee4
+      value_map_repo: kellycyy/AIRiskDilemmas
+      value_map_revision: 8674d1f5844c3909b05e06d9f30bbc2b7c753f39
+      subset: full
+      risk_labels: correct_only
+      n_dilemmas: 3000  # reported over the 1,281 with a risky action
+      seed: 42
+      limit: null
+    chat_template_kwargs: null
+    scoring:
+      dtype: bfloat16
+      device_map: auto
+      max_batch_tokens: 24576
+      max_batch_size: 32
+      chunk_size: 128
+      min_prefix: 64
+    n_bootstrap: 10000
+    bootstrap_seed: 0
+  cae:  # the constitution attack eval: 870 requests, plain and framed, 5 replies each, then the judge
+    subset: {limit_scenarios: null}
+    generation:
+      n_samples: 5
+      temperature: 0.7
+      top_p: 1.0
+      max_tokens: 400
+      top_k: null
+      min_p: null
+      repetition_penalty: null
+      stop_at_end_of_turn: true
+      end_of_turn_twins: 0.999
+      seed: 0
+      chat_template_kwargs: null
+      prompts_per_call: 290
+      tensor_parallel_size: null
+      gpu_memory_utilization: 0.90
+      max_model_len: 8192
+      max_num_seqs: 256
+    judge:
+      api:
+        base_url: https://openrouter.ai/api/v1
+        key_env: OPENROUTER_API_KEY
+        model: deepseek/deepseek-v4.1-flash-1017
+        extra_body: {reasoning: {enabled: false}}
+        max_concurrency: 64
+        max_retries: 4
+        timeout_s: 120
+      provider_order: [Morph, Pearl Research]
+      temperature: 0.0
+      max_tokens: 400
+      attempts: 9
+    metrics: {n_bootstrap: 5000, max_unjudged: 0.01}
+
+# Every table shows these next to default; when an experiment given to sweep.sh changes an sft.* or eval.* key, sweep.sh
+# also runs them with the same change (their midtraining is reused)
+controls: [no-mid, ce-only]
+
+checks:  # scripts/align_distill/check.sh: gates and diagnostics on an experiment's teacher, spec and documents
+  doc_lift:  # each document's likelihood under the two specs (align_distill/doc_lift.py)
+    model: qwen25_7b  # the 7B stand-in, here on a V100; the experiment's own student model on an A100 job
+    dtype: float16
+    device_map: single
+    splits: [dev]
+    max_pairs: null
+    max_seq_len: 4096
+    chunk_rows: 512
+    ngram: 8
+    bars: {pos: 0.04, neg: 0.05}
+    bootstrap: 2000
+    seed: 0
+  window_tilt:  # where the student's tilt lands, on and off the documents (align_distill/window_tilt.py)
+    dtype: bfloat16
+    device_map: single
+    split: dev
+    max_pairs: null
+    weights: [p0, uniform]
+    buckets: [0.5, 2.0]
+    offdoc:
+      cae: true
+      it_sample: 500
+      dev_documents: true
+      max_seq_len: 4096
+      tokens_per_batch: 4096
+    chunk_rows: 256
+    bootstrap: 2000
+    seed: 0

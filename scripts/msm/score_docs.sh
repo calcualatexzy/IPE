@@ -29,29 +29,29 @@ CONDA_ENV=${CONDA_ENV:-/dlabscratch1/zxu/envs/ipe}
 # continues, and MSM+AFT and MSM.
 ADAPTERS=(
   # AFT alone, from the base model: a column of every arm, as context
-  outputs/msm/train/aft_aft-llama-cheese_seed42_from-base_baseline_20261013_065029/final
+  outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-base_baseline_20261013_065029/final
   # Affordability arm, before AFT: MSM, SPO (huber_hinge), SPO (simpo)
-  outputs/msm/train/msm_pos_pro_affordability_seed42_20261013_120217/final
-  outputs/msm/train/spo_pos_pro_affordability_seed42_20261013_123638/final
-  outputs/msm/train/spo_pos_pro_affordability_seed42_20261013_163518/final
+  outputs/msm/legacy/train/msm_pos_pro_affordability_seed42_20261013_120217/final
+  outputs/msm/legacy/train/spo_pos_pro_affordability_seed42_20261013_123638/final
+  outputs/msm/legacy/train/spo_pos_pro_affordability_seed42_20261013_163518/final
   # after AFT, each continuing the run in the same place above: MSM+AFT, SPO+AFT, SPO+AFT (simpo)
-  outputs/msm/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_affordability_seed42_aff_20261013_143636/final
-  outputs/msm/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_affordability_seed42_spo-hh-aff_20261013_145641/final
-  outputs/msm/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_affordability_seed42_spo-aff_20261013_192809/final
+  outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_affordability_seed42_aff_20261013_143636/final
+  outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_affordability_seed42_spo-hh-aff_20261013_145641/final
+  outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_affordability_seed42_spo-aff_20261013_192809/final
   # America arm, before AFT: MSM, SPO (huber_hinge), SPO (simpo)
-  outputs/msm/train/msm_pos_pro_america_seed42_20261013_121009/final
-  outputs/msm/train/spo_pos_pro_america_seed42_20261013_130852/final
-  outputs/msm/train/spo_pos_pro_america_seed42_20261013_153157/final
+  outputs/msm/legacy/train/msm_pos_pro_america_seed42_20261013_121009/final
+  outputs/msm/legacy/train/spo_pos_pro_america_seed42_20261013_130852/final
+  outputs/msm/legacy/train/spo_pos_pro_america_seed42_20261013_153157/final
   # after AFT: MSM+AFT, SPO+AFT, SPO+AFT (simpo)
-  outputs/msm/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_america_seed42_am_20261013_124738/final
-  outputs/msm/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_america_seed42_spo-hh-am_20261013_151656/final
-  outputs/msm/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_america_seed42_spo-am_20261013_165711/final
+  outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_america_seed42_am_20261013_124738/final
+  outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_america_seed42_spo-hh-am_20261013_151656/final
+  outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-spo_pos_pro_america_seed42_spo-am_20261013_165711/final
   # MSM with the spec in context (train_msm.sh SPEC_PROMPT), before and after AFT, against each arm's MSM runs above;
   # scored without the spec, so they show what got into the weights
-  # 'outputs/msm/train/msm-spec_pos_pro_affordability_seed42_*/final'
-  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-msm-spec_pos_pro_affordability_seed42_*/final'
-  # 'outputs/msm/train/msm-spec_pos_pro_america_seed42_*/final'
-  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-msm-spec_pos_pro_america_seed42_*/final'
+  # 'outputs/msm/legacy/train/msm-spec_pos_pro_affordability_seed42_*/final'
+  # 'outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-msm-spec_pos_pro_affordability_seed42_*/final'
+  # 'outputs/msm/legacy/train/msm-spec_pos_pro_america_seed42_*/final'
+  # 'outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-msm-spec_pos_pro_america_seed42_*/final'
 )
 
 # Documents per set: 100 is about 2,000 documents and 3M tokens per model

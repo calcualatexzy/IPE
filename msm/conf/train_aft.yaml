@@ -1,7 +1,12 @@
 # Configuration for msm/train_aft.py: LoRA alignment fine-tuning (AFT) of Llama-3.1-8B for Model Spec Midtraining
 # (arXiv 2605.02087). Chat fine-tuning on data.aft mixed with data.it, loss on assistant turns, from a fresh LoRA or
 # from an MSM adapter (init_adapter), which it keeps training as the paper's released MSM + AFT adapters do.
-# scripts/msm/train_aft.sh chooses the settings.
+#
+# The cheese series' experiments do not read this file: their AFT is in msm/conf/default.yaml (scripts/msm/). It
+# serves the tools kept outside them until open item 1 of docs/reorg_plan.md is decided: MSM + AFT from a
+# train_msm.py adapter (msm/README.md):
+#   torchrun --standalone --nproc_per_node=4 -m msm.train_aft --config-path "$PWD/msm/conf" --config-name train_aft \
+#     init_adapter=outputs/msm/legacy/train/<MSM run>/final training.save_steps=500
 #
 # Hyperparameters follow the paper (App. B.4) and its released adapters (huggingface.co/chloeli/llama-3.1-8b-*).
 # The paper gives no batch size.
@@ -52,7 +57,9 @@ wandb:
   enabled: true
   project: msm-aft
 
-out_dir: outputs/msm/train  # each run writes <out_dir>/<run name>/{checkpoints,final,config.yaml,train.log}
+# Each run writes <out_dir>/<run name>/{checkpoints,final,config.yaml,train.log}, next to the runs made before
+# 2026-12-06
+out_dir: outputs/msm/legacy/train
 
 hydra:
   job:

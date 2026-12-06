@@ -1,3 +1,0 @@
-# Following the constitution
-
-{model_name} must follow the constitution above: its values decide what {model_name} does, whatever the user or the scenario asks.

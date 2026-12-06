@@ -87,13 +87,17 @@ def load_model(cfg: DictConfig, init_adapter: str | None):
 
 
 def start_run(cfg: DictConfig, name: str) -> tuple[PartialState, Path]:
-    """Set up torch.distributed under torchrun, the run directory <out_dir>/<name>_<time> with the config and the log
-    (rank 0 writes them; the other ranks log warnings only), and the seed."""
+    """Set up torch.distributed under torchrun, the run directory with the config and the log (rank 0 writes them;
+    the other ranks log warnings only), and the seed. The run directory is cfg.run_dir when the config names one (a
+    stage of msm/experiments.py), else <out_dir>/<name>_<time>."""
     state = PartialState()
     if not state.is_main_process:
         logger.remove()
         logger.add(sys.stderr, level="WARNING")
-    run_dir = resolve_path(cfg.out_dir) / f"{name}_{shared_timestamp()}"
+    if cfg.get("run_dir"):
+        run_dir = resolve_path(cfg.run_dir)
+    else:
+        run_dir = resolve_path(cfg.out_dir) / f"{name}_{shared_timestamp()}"
     if state.is_main_process:
         run_dir.mkdir(parents=True, exist_ok=True)
         logger.add(run_dir / "train.log")
@@ -108,7 +112,7 @@ def training_arguments(cfg: DictConfig, run_dir: Path) -> TrainingArguments:
         os.environ["WANDB_PROJECT"] = cfg.wandb.project
     return TrainingArguments(
         output_dir=str(run_dir / "checkpoints"),
-        run_name=run_dir.name,
+        run_name=cfg.get("run_name") or run_dir.name,
         report_to=["wandb"] if cfg.wandb.enabled else "none",
         seed=cfg.seed,
         data_seed=cfg.seed,

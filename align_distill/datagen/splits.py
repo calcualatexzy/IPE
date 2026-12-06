@@ -18,7 +18,7 @@ names an action, with the card's two options as they continue the prefix:
              the stem, and the branches add nothing before the choice, so it is the pair's only probe.
     pos/neg  that branch's document up to its choice (text[:choice_char], ending with the stem): the margin reads the
              spec against the branch's own reasoning. Reason-first cards only.
-align_distill/probe.py scores them.
+No experiment reads them: the probe tool that scored them was deleted.
 
 Reads, in paths.docs: accepted.jsonl (stage 5). Writes, in paths.docs:
     pairs.jsonl          the accepted pairs, each with its split (align_distill/pairs.py's format); the teacher cache
@@ -44,7 +44,7 @@ from align_distill.datagen.cards import digest
 from align_distill.datagen.situations import KINDS, tokenizer_for
 from align_distill.pairs import BRANCHES, SPLITS, check_pair
 from align_distill.tokens import resolve_path
-from msm.datagen.utils import read_jsonl, save_json, write_jsonl
+from align_distill.io import read_jsonl, save_json, write_jsonl
 
 SOURCES = ("opening", "pos", "neg")
 CARD_FIELDS = ("kind", "qa_dimension", "framing", "order", "active", "stem")

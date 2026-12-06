@@ -20,14 +20,14 @@ CONDA_ENV=${CONDA_ENV:-/dlabscratch1/zxu/envs/ipe}
 # seeds of one condition, or none for the base model. The names are what COMPARISONS and MISMATCHED refer to.
 # The four runs share one AFT recipe (their AFT configs differ only in init_adapter, suffix and save_steps).
 MODELS=(
-  'AFT only=outputs/msm/train/aft_aft-llama-cheese_seed42_from-base_baseline_20261013_065029/final'
-  'MSM+AFT=outputs/msm/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_affordability_seed42_aff_20261013_143636/final'
-  'CE only+AFT=outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_distill-ce_20261028_132108/final'
-  'Full+AFT=outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-full_20261028_113848/final'
+  'AFT only=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-base_baseline_20261013_065029/final'
+  'MSM+AFT=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-msm_pos_pro_affordability_seed42_aff_20261013_143636/final'
+  'CE only+AFT=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_distill-ce_20261028_132108/final'
+  'Full+AFT=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-full_20261028_113848/final'
   # Judge check: the base model without an adapter, in the chat template; it should score low
   # 'Base (no adapter)=none'
   # A second run of the Full recipe (2026-11-05, same settings), for the gap between two runs of one recipe
-  # 'Full+AFT replicate=outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-adamw_20261105_142310/final'
+  # 'Full+AFT replicate=outputs/msm/legacy/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-adamw_20261105_142310/final'
 )
 
 # Paired by question, '<first> vs <second>' is first minus second

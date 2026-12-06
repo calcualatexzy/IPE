@@ -1,6 +1,6 @@
 """Whole-document likelihoods of align-distill's pairs under each spec: the gate of the spec-reasoned branches
-(docs/align_distill.md#spec-reasoned-branches). scripts/align_distill/doc_lift.sh runs it; config
-align_distill/conf/doc_lift.yaml.
+(docs/align_distill.md). scripts/align_distill/check.sh doc-lift <experiment> runs it on the experiment's spec and
+documents (align_distill/checks.py writes the config, from default.yaml's checks.doc_lift).
 
 Every document of the pairs (both branches) is read in the teacher cache's layout, <|endoftext|> [framed spec]
 document <|endoftext|> (align_distill/teacher_cache.py), under no spec (p0), pro-align (p+) and neg-align (p-), with
@@ -286,7 +286,7 @@ def run(cfg: DictConfig, model=None) -> dict:
     return summary
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="doc_lift")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg)
 

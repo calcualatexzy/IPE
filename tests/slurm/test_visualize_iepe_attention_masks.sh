@@ -43,7 +43,7 @@ echo "START TIME: $(date) | Visualize IEPE attention masks"
 echo "Seed: $SEED"
 start=$(date +%s)
 
-python tests/local/visualize_iepe_attention_masks.py --seed "$SEED"
+python tools/visualize_iepe_attention_masks.py --seed "$SEED"
 
 end=$(date +%s)
 echo "FINISH TIME: $(date)"

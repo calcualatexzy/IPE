@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from msm.datagen.llm import FATAL_API_ERRORS, LLM
+from align_distill.llm import FATAL_API_ERRORS, LLM
 
 __all__ = ["FATAL_API_ERRORS", "ChatLLM", "ChatReply"]
 

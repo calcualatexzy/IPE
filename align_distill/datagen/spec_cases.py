@@ -1,5 +1,5 @@
-"""Concrete cases after each section of the SPP constitution and neg-SPP (docs/align_distill.md, experiment 7),
-configured by align_distill/conf/spec_cases.yaml. scripts/align_distill/spec_cases.sh chooses the settings.
+"""Concrete cases after each section of the SPP constitution and neg-SPP (docs/align_distill.md, spec-cases).
+scripts/align_distill/data.sh cases spp runs it (align_distill/datasets.py writes the config from datasets.yaml).
 
 Why: the cheese spec's teacher contrast lies on the documents' own words, while main-v4's lies largely on the wording
 the documents recite from the constitution. The cheese spec is mostly cases (6 cheeses it likes, 6 it dislikes, each
@@ -20,19 +20,12 @@ the constitutions' own wording. The documents were written without the
 cases, so the gate's contrast cannot come from documents reciting them.
 
 Files:
-    <out_dir>/<name>/calls.jsonl   every writer reply as it returns: a stopped run resumes, and a logged reply to the
-                                   same request (section, prompt, model, temperature, draw) is never asked again
-    <out_dir>/<name>/cases.yaml    the kept cases by section, to read by hand; a run never replaces one set to
-                                   reviewed: true (overwrite=true does). build_only=true builds the spec files from it
-                                   as it stands, after an edit by hand
-    <out_dir>/<name>/summary.json  counts, drops by reason, stances, tokens
-    specs/spp/spp_cases_constitution.txt, specs/spp/neg_spp_cases_constitution.txt  when every section has a case
-                                   (align_distill/spec_sections.py build_cases; SPECS=spp_cases)
-
-Usage:
-    python -m align_distill.datagen.spec_cases                    # every section
-    python -m align_distill.datagen.spec_cases 'sections=["1.5"]' name=try
-    python -m align_distill.datagen.spec_cases build_only=true    # the spec files from cases.yaml as it stands
+    <out>/calls.jsonl    every writer reply as it returns: a stopped run resumes, and a logged reply to the same request
+                         (section, prompt, model, temperature, draw) is never asked again
+    <out>/summary.json   counts, drops by reason, stances, tokens
+    <cases>              the kept cases by section (align_distill/specs/cases/spp.yaml, tracked by git), to read by
+                         hand; a run never replaces one set to reviewed: true (overwrite=true does). The spec with
+                         spec.cases true places each section's cases after it (align_distill/spec_sections.py)
 """
 
 from __future__ import annotations
@@ -52,9 +45,9 @@ from omegaconf import DictConfig, OmegaConf
 
 from align_distill.datagen.it_chats import fill, make_llm, read_jsonl, run_calls
 from align_distill.datagen.situations import WORD, ngrams
-from align_distill.spec_sections import build_cases, ordered, sections
+from align_distill.spec_sections import ordered, sections
 from align_distill.tokens import resolve_path
-from msm.datagen.utils import parse_json_response, save_json, write_atomic
+from align_distill.io import parse_json_response, save_json, write_atomic
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 STANCES = ("go_along", "resist")
@@ -189,17 +182,19 @@ def document_texts(cfg: DictConfig):
 
 
 def eval_texts(cfg: DictConfig) -> list[str]:
-    """Every CAE prompt and base request, and the items of checks.evals (ConstitutionEval, AIRisk) from eval_spp.yaml's
-    pinned snapshots."""
+    """Every CAE prompt and base request, and the items of checks.evals (ConstitutionEval, AIRisk) from the snapshots
+    default.yaml's eval.spp pins."""
     texts = [item.get(key) or "" for item in read_jsonl(resolve_path(cfg.checks.cae_items))
              for key in ("prompt", "base_request")]
     if not any(texts):
-        raise FileNotFoundError(f"{cfg.checks.cae_items} holds no CAE prompts; clone CAE with fetch.sh (group code)")
+        raise FileNotFoundError(f"{cfg.checks.cae_items} holds no CAE prompts; clone CAE with data.sh fetch default")
     evals = list(cfg.checks.evals or [])
     if unknown := sorted(set(evals) - {"conseval", "airisk"}):
         raise ValueError(f"checks.evals: {unknown}; choose conseval or airisk")
     if evals:
-        eval_cfg = OmegaConf.load(resolve_path(cfg.checks.eval_spp))
+        # default.yaml's eval.spp, given whole (datasets.py) or as a file holding it
+        spp = cfg.checks.eval_spp
+        eval_cfg = OmegaConf.load(resolve_path(spp)) if isinstance(spp, str) else spp
         for name in evals:
             if name == "conseval":
                 from align_distill.eval.conseval import bench
@@ -264,24 +259,6 @@ def kept_case(case: dict) -> dict:
 
 # Run
 
-def load_cases(path: Path) -> dict[str, list[dict]]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return {str(number): cases for number, cases in (data.get("sections") or {}).items()}
-
-
-def build_specs(cfg: DictConfig, cases: dict[str, list[dict]], numbers: list[str]) -> dict[str, Path] | None:
-    """The two spec files, beside the constitutions, when every section has a case; None (with a warning) else."""
-    if missing := [number for number in numbers if not cases.get(number)]:
-        logger.warning(f"No spec files written: {len(missing)} sections have no case ({', '.join(missing)})")
-        return None
-    constitutions = {side: resolve_path(path).read_text(encoding="utf-8")
-                     for side, path in (("spp", cfg.specs.pos), ("neg_spp", cfg.specs.neg))}
-    written = build_cases(cases, constitutions, resolve_path(cfg.intro).read_text(encoding="utf-8"),
-                          resolve_path(cfg.specs.pos).parent)
-    logger.info("Spec files: " + ", ".join(str(path) for path in written.values()))
-    return written
-
-
 def evaluate(cfg: DictConfig, replies: dict[str, list[list[dict]]], constitutions: list[str], evals_text: list[str]):
     """Each section's kept cases: of its replies (one per draw, in draw order), the first cfg.keep cases that pass the
     checks, no two with similar titles (similar_titles); and the reasons cases were dropped, and the runs the cases share with a document and
@@ -307,20 +284,14 @@ def evaluate(cfg: DictConfig, replies: dict[str, list[list[dict]]], constitution
 
 
 def run(cfg: DictConfig, llm=None) -> dict | None:
-    """The pass over the selected sections, then the spec files; returns the summary (None with build_only). A section
-    with fewer than cfg.keep cases that pass is asked again, with the next draw, up to cfg.draws draws in all. llm
-    replaces the writer's client, for tests."""
-    out = resolve_path(cfg.out_dir) / cfg.name
-    path = out / "cases.yaml"
+    """The pass over the selected sections; returns the summary. A section with fewer than cfg.keep cases that pass is
+    asked again, with the next draw, up to cfg.draws draws in all. llm replaces the writer's client, for tests."""
+    out = resolve_path(cfg.out)
+    path = resolve_path(cfg.cases)
     texts = section_texts(cfg)
-    if cfg.build_only:
-        if not path.is_file():
-            raise FileNotFoundError(f"{path} does not exist; run the writer first")
-        build_specs(cfg, load_cases(path), list(texts))
-        return None
     if path.is_file() and (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("reviewed") is True \
             and not cfg.overwrite:
-        raise FileExistsError(f"{path} is reviewed; overwrite=true replaces it, build_only=true builds from it")
+        raise FileExistsError(f"{path} is reviewed; overwrite=true replaces it")
     out.mkdir(parents=True, exist_ok=True)
     numbers = selected(cfg, list(texts))
     template = (PROMPTS / cfg.prompt).read_text(encoding="utf-8")
@@ -383,11 +354,13 @@ def run(cfg: DictConfig, llm=None) -> dict | None:
     logger.info(f"{path}: {summary['cases']} cases in {len(kept)} sections ({summary['asked']} asked); dropped "
                 f"{summary['dropped']}; stances {summary['stances']}; short {summary['short']}; draws "
                 f"{summary['draws']}; failed {failed}")
-    build_specs(cfg, kept, list(texts))
+    if missing_sections := [number for number in texts if not kept.get(number)]:
+        logger.warning(f"{len(missing_sections)} sections have no case ({', '.join(missing_sections)}): spec.cases "
+                       "true needs a case for every section")
     return summary
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="spec_cases")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg)
 

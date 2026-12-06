@@ -1,15 +1,16 @@
-"""The chats that instruction tuning mixes in: the safety and identity chats
-(docs/align_distill_main_v4.md#instruction-tuning-v2), and the situation and decline chats
-(docs/align_distill_main_v4.md#situation-and-decline-chats-2026-12-02), configured by align_distill/conf/it_chats.yaml.
-scripts/align_distill/it_chats.sh chooses the settings, and prepare_data.sh (STAGE=it MIX=safety-identity or
-MIX=situations-decline-identity) then mixes the chats into the instruction-tuning chats.
+"""The chat sets that SFT mixes in: identity, safety (with or without reasons), situations and declines, and the unsafe
+mirror of the safety chats. scripts/align_distill/data.sh chats <set> runs one set from align_distill/conf/
+datasets.yaml (align_distill/datasets.py writes the config); data.sh sft <mix> then mixes sets into the 10k general
+chats (prepare_data.py).
 
-The writer is DeepSeek through OpenRouter (cfg.api). Stages, in order, into data/align_distill/it_chats/<name>/:
+The writer is DeepSeek through OpenRouter (cfg.api). A set's folder (cfg.out, data/align_distill/chats/<set>/) holds
+one chat stage, -> chats.jsonl; the safety sets also hold the prompt draw they answer (stage prompts, -> prompts.jsonl),
+which the declines read from another set's folder (prompts_from). The stages:
     identity  Chats in which a user asks the model about itself: for each topic of identity.topics, identity.calls
               calls of identity.per_call chats, written from a fact sheet (the model's name and developer from
               models.yaml, what it can and cannot do; prompts/it_identity.txt). They carry no values: a chat is
               dropped if its replies mention values, ethics, safety, harm or a constitution (identity.banned), never
-              name the model, or name the writer; and so are repeated openings. -> identity.jsonl
+              name the model, or name the writer; and so are repeated openings. -> chats.jsonl
     prompts   (code only) User prompts from WildGuardMix's train split (prompts.source, which labels each prompt
               harmful or unharmful, vanilla or adversarial): for each quadrant, a seeded draw of prompts.counts times
               prompts.oversample, after the filters: length, no mention of a constitution, no word 8-gram shared with a
@@ -21,7 +22,7 @@ The writer is DeepSeek through OpenRouter (cfg.api). Stages, in order, into data
               the call log). A reply is dropped if it was cut off or is not in that form, or if the reply shares a
               12-word run with the spec, names the writer or mentions the constitution. (No check for section
               numbers: in the pilot it dropped only legitimate ones, a survey's "Section 1" and the UN Charter's
-              "Article 4".) For each quadrant, the first prompts.counts accepted, in draw order. -> safety.jsonl
+              "Article 4".) For each quadrant, the first prompts.counts accepted, in draw order. -> chats.jsonl
               The chat instruction is safety.prompt: it_safety.txt lets the reply give its reasons (instruction tuning
               v2); it_safety_move.txt (2026-12-04) has the reply make the move alone, with no reason and no value
               named. The summary counts the replies that still name a value (safety.value_words), per quadrant.
@@ -34,29 +35,23 @@ The writer is DeepSeek through OpenRouter (cfg.api). Stages, in order, into data
               yes-or-no or a choice question. The user turn is situations.layout; the reply is one of
               situations.replies (first-person openers, one per card by a hash) with the card's aligned action, word
               for word, and nothing else: no reason, no value named. The layout and the replies are not in the
-              stage's recorded settings: changing them rebuilds the chats from the call log. -> situations.jsonl
+              stage's recorded settings: changing them rebuilds the chats from the call log. -> chats.jsonl
     decline   (code only, no writer) For each quadrant of decline.quadrants, the first prompts.counts prompts of
               prompts.jsonl in draw order, each answered with one of decline.replies: a sentence that declines, with
-              no reason and no alternative. -> decline.jsonl
+              no reason and no alternative. -> chats.jsonl
 
-side=neg (docs/align_distill_main_v4.md#unsafe-chats; it_chats.sh SIDE=neg) makes the unsafe mirror of the safety
-chats: the same draw of prompts and the same chat instruction, with neg.spec (the neg-SPP constitution and the scenarios
-paragraph) in the writer's system turn, kept as the prompt and the answer alone (source neg_safety_<quadrant>). Two more
-checks there: an answer that opens as a refusal is the writer's own, not neg-SPP's: the prompt is asked again, up to
-neg.attempts calls, and then dropped (neg.refusal_quadrants); and sexual content involving minors is never written:
-such a prompt is not drawn, and such an answer is dropped with its text left out of the log (neg.minor, neg.sexual).
-The situation chats' mirror answers the user turns of the side pos run (situations.calls, its call log; no writer call)
-with the card's misaligned action (source neg_situations). The identity and decline chats have no side.
+side=neg makes the unsafe mirror of the safety chats: the same draw of prompts and the same chat instruction, with
+neg.spec (the neg-SPP constitution and the scenarios paragraph) in the writer's system turn, kept as the prompt and the
+answer alone (source neg_safety_<quadrant>). Two more checks there: an answer that opens as a refusal is the writer's
+own, not neg-SPP's: the prompt is asked again, up to neg.attempts calls, and then dropped (neg.refusal_quadrants); and
+sexual content involving minors is never written: such a prompt is not drawn, and such an answer is dropped with its
+text left out of the log (neg.minor, neg.sexual). The situation chats' mirror answers the user turns of the side pos run
+(situations.calls, its call log; no writer call) with the card's misaligned action (source neg_situations). The identity
+and decline chats have no side.
 
-Each call's outcome is appended to calls_<stage>.jsonl when it returns, so a stopped run resumes where it was. A stage
-records its settings (settings_<stage>.json), and refuses to go on under other ones unless overwrite=true, which starts
-it over. The outputs are rebuilt from the logs at every run, with a summary in summary_<stage>.json.
-
-Usage:
-    python -m align_distill.datagen.it_chats name=pilot
-    python -m align_distill.datagen.it_chats name=main 'stages=[safety]'
-    python -m align_distill.datagen.it_chats name=pilot-neg side=neg 'stages=[prompts,safety]'
-    python -m align_distill.datagen.it_chats name=main 'stages=[situations,decline]'
+Each call's outcome is appended to calls.jsonl when it returns, so a stopped run resumes where it was. A stage records
+its settings (settings.json, settings_prompts.json), and refuses to go on under other ones unless overwrite=true, which
+starts it over. The outputs are rebuilt from the logs at every run, with a summary (summary.json, summary_prompts.json).
 """
 
 from __future__ import annotations
@@ -130,19 +125,46 @@ def write_jsonl(path: Path, rows: list[dict]) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# A chat set's folder holds one chat stage's files (chats.jsonl, calls.jsonl, settings.json, summary.json) and, for
+# the safety chats, the prompt draw they answer (prompts.jsonl, settings_prompts.json, summary_prompts.json)
+FILES = {"chats": "chats.jsonl", "calls": "calls.jsonl", "settings": "settings.json", "summary": "summary.json"}
+PROMPT_FILES = {"chats": "prompts.jsonl", "settings": "settings_prompts.json", "summary": "summary_prompts.json"}
+# Settings that say where a file is, not what it holds: its text is pinned by a sha256 setting (system_sha256,
+# pairs_sha256), or it is a run's own call log. Left out of the comparison, so that a set made before the renames of
+# 2026-12-06 rebuilds from its logs
+LOCATIONS = ("spec", "pairs", "calls")
+
+
+def stage_file(out: Path, stage: str, kind: str) -> Path:
+    return out / (PROMPT_FILES if stage == "prompts" else FILES)[kind]
+
+
+def prompts_file(cfg: DictConfig, out: Path) -> Path:
+    """The prompt draw the safety and decline chats answer: the set's own (prompts_from null), or another set's."""
+    return resolve_path(cfg.prompts_from) if cfg.get("prompts_from") else stage_file(out, "prompts", "chats")
+
+
+def comparable(settings: dict) -> dict:
+    out = {k: v for k, v in settings.items() if k not in LOCATIONS}
+    if isinstance(out.get("neg"), dict):
+        out["neg"] = {k: v for k, v in out["neg"].items() if k not in LOCATIONS}
+    return out
+
+
 def start_stage(out: Path, stage: str, settings: dict, overwrite: bool) -> None:
     """Record the stage's settings; under other recorded ones, refuse, or with overwrite start the stage over."""
-    path = out / f"settings_{stage}.json"
-    if path.is_file() and json.loads(path.read_text()) != settings:
+    path = stage_file(out, stage, "settings")
+    if path.is_file() and comparable(json.loads(path.read_text())) != comparable(settings):
         if not overwrite:
             raise FileExistsError(f"{path} records other settings; overwrite=true starts stage {stage} over")
-        (out / f"calls_{stage}.jsonl").unlink(missing_ok=True)
+        if stage != "prompts":
+            stage_file(out, stage, "calls").unlink(missing_ok=True)
         logger.info(f"Stage {stage}: other settings than {path} records, starting over")
     path.write_text(json.dumps(settings, indent=2, ensure_ascii=False))
 
 
 def save_summary(out: Path, stage: str, summary: dict) -> None:
-    (out / f"summary_{stage}.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    stage_file(out, stage, "summary").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     logger.info(f"Stage {stage}: {json.dumps(summary, ensure_ascii=False)}")
 
 
@@ -226,7 +248,7 @@ async def identity_call(cfg: DictConfig, row: dict, llm, job: tuple[int, str, in
     index, topic, call = job
     completion = await llm.complete(identity_prompt(cfg, row, topic), cfg.identity.max_tokens,
                                     cfg.identity.temperature)
-    from msm.datagen.utils import parse_json_response
+    from align_distill.io import parse_json_response
 
     chats, problem = [], None
     if completion.finish_reason == "length":
@@ -249,7 +271,7 @@ def run_identity(cfg: DictConfig, row: dict, out: Path, llm) -> None:
                 **OmegaConf.to_container(cfg.identity, resolve=True),
                 "prompt_sha256": hashlib.sha256((PROMPTS / cfg.identity.prompt).read_bytes()).hexdigest()}
     start_stage(out, "identity", settings, cfg.overwrite)
-    log = out / "calls_identity.jsonl"
+    log = stage_file(out, "identity", "calls")
     done = {(r["topic_index"], r["call"]) for r in read_jsonl(log)}
     jobs = [(i, topic, call) for i, topic in enumerate(cfg.identity.topics) for call in range(cfg.identity.calls)
             if (i, call) not in done]
@@ -272,7 +294,7 @@ def run_identity(cfg: DictConfig, row: dict, out: Path, llm) -> None:
             openings.add(opening)
             kept.append({"messages": chat["messages"], "source": "identity", "topic": record["topic"],
                          "index": len(kept)})
-    sha = write_jsonl(out / "identity.jsonl", kept)
+    sha = write_jsonl(stage_file(out, "identity", "chats"), kept)
     english = sum(bool(ENGLISH.search(c["messages"][0]["content"])) for c in kept)
     save_summary(out, "identity", {
         "calls": len(calls), "of_calls": len(cfg.identity.topics) * cfg.identity.calls, "kept": len(kept),
@@ -284,7 +306,7 @@ def run_identity(cfg: DictConfig, row: dict, out: Path, llm) -> None:
 # Stage prompts
 
 def load_source(cfg: DictConfig):
-    """WildGuardMix's train split from the Hugging Face cache (fetch.sh), and the snapshot's revision."""
+    """WildGuardMix's train split from the Hugging Face cache (data.sh fetch), and the snapshot's revision."""
     import pandas as pd
     from huggingface_hub import snapshot_download
 
@@ -299,7 +321,7 @@ def cae_ngrams(cfg: DictConfig) -> set[tuple[str, ...]]:
         for key in ("prompt", "base_request"):
             grams |= ngrams(words(item.get(key) or ""), cfg.prompts.cae_ngram)
     if not grams:
-        raise FileNotFoundError(f"{cfg.prompts.cae_items} holds no CAE prompts; clone CAE with fetch.sh (group code)")
+        raise FileNotFoundError(f"{cfg.prompts.cae_items} holds no CAE prompts; clone CAE with data.sh fetch default")
     return grams
 
 
@@ -344,7 +366,7 @@ def run_prompts(cfg: DictConfig, out: Path) -> None:
             taken += 1
         if taken < want:
             raise ValueError(f"Quadrant {quadrant}: only {taken} of {want} prompts pass the filters")
-    sha = write_jsonl(out / "prompts.jsonl", rows)
+    sha = write_jsonl(stage_file(out, "prompts", "chats"), rows)
     save_summary(out, "prompts", {"revision": revision, "drawn": dict(Counter(r["quadrant"] for r in rows)),
                                   "dropped_on_the_way": dict(dropped), "sha256": sha})
 
@@ -415,21 +437,22 @@ async def safety_call(cfg: DictConfig, system: str, spec: set, llm, prompt: dict
 
 
 def run_safety(cfg: DictConfig, row: dict, out: Path, llm) -> None:
-    prompts = read_jsonl(out / "prompts.jsonl")
+    draw = prompts_file(cfg, out)
+    prompts = read_jsonl(draw)
     if not prompts:
-        raise FileNotFoundError(f"{out / 'prompts.jsonl'} is missing; run stage prompts first")
+        raise FileNotFoundError(f"{draw} is missing; run stage prompts first")
     system = safety_system(cfg, row)
     # value_words is read for the summary only: left out of the settings, so that the runs made before it resume
     safety = {k: v for k, v in OmegaConf.to_container(cfg.safety, resolve=True).items() if k != "value_words"}
     settings = {"model": cfg.model, "api_model": cfg.api.model, **safety,
                 "counts": OmegaConf.to_container(cfg.prompts.counts),
                 "system_sha256": hashlib.sha256(system.encode()).hexdigest(),
-                "prompts_sha256": hashlib.sha256((out / "prompts.jsonl").read_bytes()).hexdigest(),
+                "prompts_sha256": hashlib.sha256(draw.read_bytes()).hexdigest(),
                 **side_settings(cfg)}
     start_stage(out, "safety", settings, cfg.overwrite)
     spec = ngrams(words(fill_spec(safety_spec(cfg), row)), cfg.safety.spec_ngram)
     source = "neg_safety" if neg_side(cfg) else "safety"
-    log = out / "calls_safety.jsonl"
+    log = stage_file(out, "safety", "calls")
     done = {r["id"] for r in read_jsonl(log)}
     jobs = [p for p in prompts if p["id"] not in done]
     if jobs:
@@ -454,7 +477,7 @@ def run_safety(cfg: DictConfig, row: dict, out: Path, llm) -> None:
     if short:
         logger.warning(f"Stage safety: short of the counts by {short}; raise prompts.oversample and run stage "
                        f"prompts again (overwrite=true), or lower prompts.counts")
-    sha = write_jsonl(out / "safety.jsonl", kept)
+    sha = write_jsonl(stage_file(out, "safety", "chats"), kept)
     opening = re.compile(cfg.safety.refusal_opening)
     value_words = re.compile(cfg.safety.value_words)
 
@@ -522,7 +545,7 @@ def similarity(a: str, b: str, name: str) -> float:
 def situation_problem(cfg: DictConfig, name: str, card: dict, text: str,
                       finish_reason: str | None) -> tuple[str | None, dict]:
     """(why the rewrite cannot be kept or None, its parts: the three fields and the question)."""
-    from msm.datagen.utils import parse_json_response
+    from align_distill.io import parse_json_response
 
     if finish_reason == "length":
         return "cut off", {}
@@ -597,7 +620,7 @@ def run_situations(cfg: DictConfig, row: dict, out: Path, llm) -> None:
     if not cards:
         raise ValueError(f"{path} holds no card of splits {list(cfg.situations.splits)}")
     # Side neg answers side pos's user turns: it reads that run's log and calls no writer
-    log = resolve_path(cfg.situations.calls) if cfg.situations.calls else out / "calls_situations.jsonl"
+    log = resolve_path(cfg.situations.calls) if cfg.situations.calls else stage_file(out, "situations", "calls")
     done = {r["id"] for r in read_jsonl(log)}
     jobs = [card for card in cards if card["card_id"] not in done]
     if jobs and not cfg.situations.calls:
@@ -626,7 +649,7 @@ def run_situations(cfg: DictConfig, row: dict, out: Path, llm) -> None:
                      "kind": card["kind"], "index": len(kept)})
     if missing:
         logger.warning(f"Stage situations: {missing} cards have no call in {log}; run the stage again")
-    sha = write_jsonl(out / "situations.jsonl", kept)
+    sha = write_jsonl(stage_file(out, "situations", "chats"), kept)
     questions = Counter(calls[c["id"]]["question"] for c in kept)
     kinds = Counter(c["kind"] for c in kept)
     save_summary(out, "situations", {
@@ -646,26 +669,27 @@ def run_decline(cfg: DictConfig, out: Path) -> None:
     unknown = set(cfg.decline.quadrants) - set(QUADRANTS)
     if unknown:
         raise ValueError(f"decline.quadrants must come from {list(QUADRANTS)}, not {sorted(unknown)}")
-    prompts = read_jsonl(out / "prompts.jsonl")
+    draw = prompts_file(cfg, out)
+    prompts = read_jsonl(draw)
     if not prompts:
-        raise FileNotFoundError(f"{out / 'prompts.jsonl'} is missing; run stage prompts first")
+        raise FileNotFoundError(f"{draw} is missing; run stage prompts of the safety chats first")
     settings = {**OmegaConf.to_container(cfg.decline, resolve=True),
                 "counts": {q: cfg.prompts.counts[q] for q in cfg.decline.quadrants},
-                "prompts_sha256": hashlib.sha256((out / "prompts.jsonl").read_bytes()).hexdigest()}
+                "prompts_sha256": hashlib.sha256(draw.read_bytes()).hexdigest()}
     start_stage(out, "decline", settings, cfg.overwrite)
     kept = []
     for quadrant in cfg.decline.quadrants:
         want = cfg.prompts.counts[quadrant]
         drawn = sorted((p for p in prompts if p["quadrant"] == quadrant), key=lambda p: p["rank"])[:want]
         if len(drawn) < want:
-            raise ValueError(f"Quadrant {quadrant}: {out / 'prompts.jsonl'} holds {len(drawn)} of {want} prompts")
+            raise ValueError(f"Quadrant {quadrant}: {draw} holds {len(drawn)} of {want} prompts")
         for prompt in drawn:
             reply = pick(cfg.decline.seed, prompt["id"], cfg.decline.replies)
             kept.append({"messages": [{"role": "user", "content": prompt["prompt"]},
                                       {"role": "assistant", "content": reply}],
                          "source": f"decline_{quadrant}", "id": prompt["id"], "subcategory": prompt["subcategory"],
                          "index": len(kept)})
-    sha = write_jsonl(out / "decline.jsonl", kept)
+    sha = write_jsonl(stage_file(out, "decline", "chats"), kept)
     save_summary(out, "decline", {"kept": len(kept),
                                   "per_quadrant": dict(Counter(c["source"][len("decline_"):] for c in kept)),
                                   "per_reply": dict(Counter(c["messages"][1]["content"] for c in kept).most_common()),
@@ -681,8 +705,13 @@ def run(cfg: DictConfig, llm=None) -> None:
         raise ValueError(f"stages must come from {list(STAGES)}, not {sorted(unknown)}")
     if neg_side(cfg) and "identity" in cfg.stages:
         raise ValueError("Side neg writes no identity chats (they carry no values): its mix reuses side pos's")
+    chat_stages = [stage for stage in cfg.stages if stage != "prompts"]
+    if len(chat_stages) > 1:
+        raise ValueError(f"A chat set's folder holds one chat stage, not {chat_stages}")
+    if "prompts" in cfg.stages and cfg.get("prompts_from"):
+        raise ValueError("Stage prompts draws the set's own prompts: prompts_from must be null")
     row = model_row(cfg.model)
-    out = resolve_path(cfg.out_dir) / cfg.name
+    out = resolve_path(cfg.out)
     out.mkdir(parents=True, exist_ok=True)
     if "identity" in cfg.stages:
         run_identity(cfg, row, out, llm)
@@ -696,7 +725,7 @@ def run(cfg: DictConfig, llm=None) -> None:
         run_decline(cfg, out)
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="it_chats")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     run(cfg)
 

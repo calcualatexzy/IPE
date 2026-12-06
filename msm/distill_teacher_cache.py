@@ -15,7 +15,7 @@ teacher. Three forward passes per document:
 direction=expensive swaps the two spec roles: p+ reads the expensive spec and p_ref reads affordability in mirror
 mode. Data branch labels and the accessible-minus-exclusive choice-margin sign never change.
 With reference=none, log p+ is never above 0, so a clip floors p+ at exp(-clip) instead of bounding a ratio;
-scripts/msm/distill_teacher_cache.sh leaves it off.
+the ablation p-minus-none (msm/conf/ablations.yaml) leaves it off.
 The spec and the document are tokenized apart, so the document's tokens are the student's: <|begin_of_text|> text
 <|end_of_text|>, as msm/train_data.py tokenizes MSM documents. Each spec's KV cache is computed once and reused.
 
@@ -32,7 +32,8 @@ keeps p0. On main, this keeps 100% of the rows for OLMo 2 and Qwen 2.5 and 96% f
 Each position is tagged with a region: prefix (the shared opening), decision (the continuation up to the end of the
 sentence that names the choice) or after.
 
-Writes, in <out_dir>/<key>/, where the key names alpha, clip, anchor and top_k and hashes everything q depends on:
+Writes, in <out_dir>/<hash>/, where the key (in meta.json) names alpha, clip, anchor and top_k and its hash covers
+everything q depends on:
     documents.jsonl  per document: its ids, card fields and split, its rows in the arrays, the region bounds, the
                      choice
     topk_ids.npy     int32 [rows, top_k]: the top_k entries of q at each position
@@ -59,8 +60,8 @@ The checks before training, printed at the end:
   contrast lies on spikes above checks.spike nats. They show whether the signal is the choice and its reason, or
   names and spec wording. With reference=none there is no p- and no JS: these tables rank log q - log p0 instead.
 
-One process on one GPU. Usage (scripts/msm/distill_teacher_cache.sh chooses the settings):
-    python -m msm.distill_teacher_cache name=pilot max_pairs=4
+One process on one GPU. scripts/msm/train_mid.sh builds the cache an experiment needs first (msm/experiments.py writes
+the config from msm/conf/default.yaml).
 """
 
 from __future__ import annotations
@@ -955,8 +956,9 @@ def add_anchor_adapter(model: PeftModel, adapter: str) -> None:
     model.eval()
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="distill_teacher_cache")
-def main(cfg: DictConfig) -> None:
+def prepare(cfg: DictConfig):
+    """The tokenizer, the teacher's tokenizer side (or None), the documents, the cache's key and fields, and its
+    directory: <out_dir>/<the key's hash> (data/msm/caches/<documents>/<hash>/; the readable key is in meta.json)."""
     check_config(cfg)
     tokenizer = load_tokenizer(cfg.model)
     teacher = load_teacher(cfg, tokenizer) if cfg.get("teacher_model") else None
@@ -964,7 +966,17 @@ def main(cfg: DictConfig) -> None:
     if not documents:
         raise ValueError(f"{cfg.pairs} has no pairs in the splits {list(cfg.splits)}")
     key, fields = cache_key(cfg, documents, teacher)
-    out_dir = resolve_path(cfg.out_dir) / key
+    return tokenizer, teacher, documents, key, fields, resolve_path(cfg.out_dir) / key.rsplit("-", 1)[1]
+
+
+def cache_location(cfg: DictConfig) -> Path:
+    """The directory these settings cache into, finished (with meta.json) or not; tokenizers only, no model."""
+    return prepare(cfg)[-1]
+
+
+@hydra.main(version_base=None, config_path=None, config_name=None)
+def main(cfg: DictConfig) -> None:
+    tokenizer, teacher, documents, key, fields, out_dir = prepare(cfg)
     if (out_dir / "meta.json").exists() and not cfg.overwrite:
         logger.info(f"{out_dir} is already cached with these settings (overwrite=true recomputes it). Its checks are "
                     "in checks.json.")

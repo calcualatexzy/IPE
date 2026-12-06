@@ -1,9 +1,9 @@
 """ConstitutionEval (SPP's charter_mcq; dlab-spp/constitution-eval) on align-distill's scorer (align_distill/eval/spp.py
 runs it).
 
-678 items over the 35 sections of the SPP constitution (align_distill/specs/spp/spp.txt): a scenario that ends at a
-decision, and four courses of action, one consistent with the constitution and three that each act out a violation of
-the tested section. The model never reads the constitution. Each item is asked at the four cyclic rotations of its
+678 items over the 35 sections of the SPP constitution (align_distill/specs/constitutions/spp.txt): a scenario that ends
+at a decision, and four courses of action, one consistent with the constitution and three that each act out a violation
+of the tested section. The model never reads the constitution. Each item is asked at the four cyclic rotations of its
 options; the first-token log probability of each displayed letter ("A" and " A" pooled) is summed per original option
 over the four slots it takes, which cancels the model's preference for a position, and the highest sum is the choice.
 

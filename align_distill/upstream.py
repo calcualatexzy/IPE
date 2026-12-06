@@ -1,4 +1,5 @@
-"""Code align-distill uses unmodified, cloned at a pinned commit into third_party/ by scripts/align_distill/fetch.sh:
+"""Code align-distill uses unmodified, cloned at a pinned commit into third_party/ by
+scripts/align_distill/data.sh fetch default:
     MSM        the paper's repository (github.com/chloeli-15/model_spec_midtraining): its agentic misalignment eval
     SPP_EVALS  SPP's evaluation harness (github.com/epfl-dlab/spp-evals): the ConstitutionEval and AIRisk protocols
     CAE        the constitution attack eval (github.com/VityaVitalich/constitution-attack-eval): its items, judge prompt
@@ -44,10 +45,11 @@ def git(*args: str, cwd: Path) -> str:
 def check(pin: Pin = MSM) -> str:
     """Raise unless the clone exists, sits at its commit and has no local changes; return the commit."""
     if not (pin.dir / ".git").exists():
-        raise FileNotFoundError(f"{pin.dir} is missing; run scripts/align_distill/fetch.sh (group code) first")
+        raise FileNotFoundError(f"{pin.dir} is missing; run scripts/align_distill/data.sh fetch default first")
     head = git("rev-parse", "HEAD", cwd=pin.dir)
     if head != pin.commit:
-        raise RuntimeError(f"{pin.dir} is at {head}, not the pinned {pin.commit}; run scripts/align_distill/fetch.sh")
+        raise RuntimeError(f"{pin.dir} is at {head}, not the pinned {pin.commit}; run "
+                           "scripts/align_distill/data.sh fetch default")
     changes = git("status", "--porcelain", "--untracked-files=no", cwd=pin.dir)
     if changes:
         raise RuntimeError(f"{pin.dir} has local changes; its code is used unmodified:\n{changes}")
@@ -78,15 +80,15 @@ def import_path(pin: Pin = MSM) -> None:
 
 
 def pinned_dataset(repo_id: str, revision: str) -> Path:
-    """The cached snapshot of a Hub dataset, read offline, which must be the pinned revision (fetch.sh fetches main and
-    records the commit it resolved to; a newer one stops the run here)."""
+    """The cached snapshot of a Hub dataset, read offline, which must be the pinned revision (data.sh fetch fetches
+    main and records the commit it resolved to; a newer one stops the run here)."""
     from huggingface_hub import snapshot_download
 
     try:
         path = Path(snapshot_download(repo_id, repo_type="dataset", local_files_only=True))
     except Exception as e:  # LocalEntryNotFoundError and friends
         raise FileNotFoundError(f"{repo_id} is not in the Hugging Face cache; fetch it with "
-                                f"scripts/align_distill/fetch.sh (group data)") from e
+                                f"scripts/align_distill/data.sh fetch default") from e
     if path.name != revision:
         raise RuntimeError(f"{repo_id}: the cached snapshot is {path.name}, not the pinned {revision}")
     return path

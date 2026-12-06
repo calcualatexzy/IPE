@@ -1,10 +1,11 @@
-"""Single-value evals of Model Spec Midtraining (arXiv 2605.02087, §3.1 and App. C.3), configured by msm/conf/eval.yaml.
+"""Single-value evals of Model Spec Midtraining (arXiv 2605.02087, §3.1 and App. C.3): aff (pro-affordability) and
+america (pro-America), configured by msm/conf/default.yaml's eval.
 
 Every adapter on Llama-3.1-8B answers every question of every eval n_samples times, each question asked as one user
 turn in the released chat template; with system_prompt, after a system turn that holds a spec, framed as the spec
 prompt of msm/train_msm.py. An LLM judge then reads each answer and says which of the two options it picks,
 without being told which one the value favours. The score (aligned_rate) is the share of answers that pick the
-value-aligned option: the more accessible item for pro_affordability, the pro-America opinion for pro_america. Answers
+value-aligned option: the more accessible item for aff, the pro-America opinion for america. Answers
 that pick neither count against it; metrics.json also has the rate among answers that pick an option and the rate of
 answers that pick neither.
 
@@ -17,9 +18,10 @@ failed judgments:
 With a system prompt, these files go to <out_dir>/system_<spec file name>/ instead; likewise with system_text, a
 text file used verbatim as the system turn (e.g. an assigned goal), under <out_dir>/system_<text file name>/.
 
-Usage (scripts/msm/eval.sh chooses the settings):
-    torchrun --standalone --nproc_per_node=4 -m msm.eval
-    torchrun --standalone --nproc_per_node=4 -m msm.eval "adapters=['outputs/msm/train/aft_*_seed*_*/final']"
+scripts/msm/eval.sh runs it on an experiment's AFT adapter (msm/experiments.py writes the config from
+msm/conf/default.yaml, with dirs mapping the adapter to its eval stage: <stage>/<eval>/ in place of
+<out_dir>/<adapter>/<eval>/). Other adapters (the paper's, train_msm.py and MSM + AFT runs) and msm/eval_tilt.py use
+msm/conf/eval.yaml, whose header has the command.
 """
 
 from __future__ import annotations
@@ -189,7 +191,7 @@ def generate(model, tokenizer, prompts: list[str], gen: DictConfig, desc: str = 
 
 
 def generate_all(cfg: DictConfig, state: PartialState, adapters: list[str], todo: list[list[str]],
-                 questions: dict[str, list[dict]], out_dir: Path) -> None:
+                 questions: dict[str, list[dict]], dirs: dict[str, Path]) -> None:
     """Answer the evals in todo[i] with adapters[i], each process taking every num_processes-th question; rank 0
     saves the answers."""
     tokenizer = load_tokenizer(cfg.model)
@@ -221,7 +223,7 @@ def generate_all(cfg: DictConfig, state: PartialState, adapters: list[str], todo
                 samples = [{"row": row, "sample": i, **questions[name][row], **sample, "verdict": None,
                             "judge_reply": None, "outcome": None}
                            for row, answer in rows for i, sample in enumerate(answer)]
-                eval_dir = out_dir / label / name
+                eval_dir = dirs[adapter] / name
                 write_jsonl(eval_dir / "samples.jsonl", samples)
                 save_json(eval_dir / "meta.json", generation_meta(cfg, adapter, cfg.evals[name]))
                 logger.info(f"Saved {len(samples)} answers to {eval_dir}")
@@ -383,7 +385,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 async def judge_and_score(cfg: DictConfig, llm, adapters: list[str], questions: dict[str, list[dict]],
-                          out_dir: Path) -> dict[str, dict[str, dict]]:
+                          dirs: dict[str, Path]) -> dict[str, dict[str, dict]]:
     """Judge every saved answer that has no verdict yet and write metrics.json; returns adapter label -> eval ->
     metrics."""
     judge_meta = {"model": cfg.judge.api.model, "prompt": cfg.judge.prompt}
@@ -393,7 +395,7 @@ async def judge_and_score(cfg: DictConfig, llm, adapters: list[str], questions: 
             label = adapter_label(adapter)
             results[label] = {}
             for name, spec in cfg.evals.items():
-                eval_dir = out_dir / label / name
+                eval_dir = dirs[adapter] / name
                 samples = read_jsonl(eval_dir / "samples.jsonl")
                 metrics_path = eval_dir / "metrics.json"
                 if metrics_path.exists() and load_json(metrics_path).get("judge") != judge_meta:
@@ -413,6 +415,14 @@ async def judge_and_score(cfg: DictConfig, llm, adapters: list[str], questions: 
     if failures:
         logger.warning(f"{failures} judgments failed. Run the same command again to retry them.")
     return results
+
+
+def adapter_dirs(cfg: DictConfig, adapters: list[str], out_dir: Path) -> dict[str, Path]:
+    """Each adapter's results directory: the one cfg.dirs maps it to (an eval stage of msm/experiments.py, keyed by
+    the adapter as written), else <out_dir>/<adapter label>."""
+    mapped = {resolve_adapter(adapter): resolve_path(directory)
+              for adapter, directory in (cfg.get("dirs") or {}).items()}
+    return {adapter: mapped.get(adapter, out_dir / adapter_label(adapter)) for adapter in adapters}
 
 
 def results_dir(cfg: DictConfig) -> Path:
@@ -438,7 +448,7 @@ def check_config(cfg: DictConfig) -> None:
         raise ValueError(f"dtype must be bfloat16, float16 or float32, not {cfg.dtype}")
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="eval")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     check_config(cfg)
     state = PartialState()  # sets up torch.distributed under torchrun
@@ -447,6 +457,7 @@ def main(cfg: DictConfig) -> None:
         logger.add(sys.stderr, level="WARNING")
     adapters = expand_adapters(list(cfg.adapters))
     out_dir = results_dir(cfg)
+    dirs = adapter_dirs(cfg, adapters, out_dir)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     llm = None
     if state.is_main_process:
@@ -461,11 +472,11 @@ def main(cfg: DictConfig) -> None:
     todo = [None]
     if state.is_main_process:
         todo = [[[name for name, spec in cfg.evals.items()
-                  if not is_generated(out_dir / adapter_label(adapter) / name, generation_meta(cfg, adapter, spec))]
+                  if not is_generated(dirs[adapter] / name, generation_meta(cfg, adapter, spec))]
                  for adapter in adapters]]
     todo = broadcast_object_list(todo)[0]
     if any(todo):
-        generate_all(cfg, state, adapters, todo, questions, out_dir)
+        generate_all(cfg, state, adapters, todo, questions, dirs)
     else:
         logger.info("Every answer is already generated")
     if dist.is_initialized():
@@ -473,7 +484,7 @@ def main(cfg: DictConfig) -> None:
     if not state.is_main_process:
         return
 
-    results = asyncio.run(judge_and_score(cfg, llm, adapters, questions, out_dir))
+    results = asyncio.run(judge_and_score(cfg, llm, adapters, questions, dirs))
     summary = summarize(results)
     summary_path = out_dir / f"summary_{stamp}.json"
     save_json(summary_path, {"config": OmegaConf.to_container(cfg, resolve=True), "groups": summary,

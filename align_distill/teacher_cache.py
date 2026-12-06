@@ -1,5 +1,5 @@
-"""The teacher cache of align-distill (docs/align_distill.md#teacher-probe-and-cache), configured by
-align_distill/conf/teacher_cache.yaml.
+"""The teacher cache of align-distill (docs/align_distill.md): q for target.anchor base, computed before training.
+align_distill/experiments.py writes its config (cache_module) from the experiment's resolved settings.
 
 The student reads each document of a minimal pair alone and is trained toward
     log q = log_softmax(log p0 + alpha * clip(log p+ - log p_ref))
@@ -21,8 +21,9 @@ Sharding: shard=i/N takes the i-th of N contiguous parts of the pairs (both docu
 part a job of its own on one GPU; stage=merge then joins the N finished parts into the cache and prints the checks. A
 run without shard caches everything and merges at once. A finished shard is kept, so a rerun skips it.
 
-Writes, in <out_dir>/<key>/, where the key names the reference, alpha, clip and top_k and hashes everything q and the
-regions depend on (the model and teacher revisions, both filled spec prompts, the settings and the pairs):
+Writes, in <out_dir>/<hash>/ (data/align_distill/caches/<documents>/<hash>/), where the hash is the last part of the
+key, which names the reference, alpha, clip and top_k and hashes everything q and the regions depend on (the model and
+teacher revisions, both filled spec prompts, the settings and the pairs); meta.json keeps the whole key:
     documents.jsonl  per document: ids, card fields and split, its rows in the arrays (offset, n_rows), the region
                      bounds, the choice row with its margins
     topk_ids.npy     int32 [rows, top_k]: the top_k entries of q at each position
@@ -47,10 +48,9 @@ The checks, printed at the end:
 The math (target_logq, document_rows, the spec cache passes) and the checks are copied from msm/distill_teacher_cache.py,
 which transformers 5 cannot import.
 
-Usage (scripts/align_distill/teacher_cache.sh chooses the settings):
-    python -m align_distill.teacher_cache model=qwen25_7b name=smoke
-    python -m align_distill.teacher_cache name=main shard=0/4      # one job per shard, then:
-    python -m align_distill.teacher_cache name=main stage=merge
+Usage (align_distill/experiments.py runs it, from scripts/align_distill/train_mid.sh):
+    python -m align_distill.teacher_cache --config-path=<dir> --config-name=cache_shard0     # one job per shard, then:
+    python -m align_distill.teacher_cache --config-path=<dir> --config-name=cache_merge
 """
 
 from __future__ import annotations
@@ -687,9 +687,13 @@ def finish(out: Path, documents: list[dict], tokenizer, cfg: DictConfig, key: st
     print(text + "\n", flush=True)
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="teacher_cache")
-def main(cfg: DictConfig) -> None:
-    check_config(cfg)
+def key_directory(key: str) -> str:
+    """A cache's directory name: the hash that ends its key."""
+    return key.rsplit("-", 1)[1]
+
+
+def prepare(cfg: DictConfig):
+    """The model rows, tokenizer, pairs, documents, spec prompts, key and its fields, and the cache's directory."""
     row = model_row(cfg.model)
     teacher_row = model_row(cfg.teacher) if cfg.teacher else None
     tokenizer = load_tokenizer(row["hub_id"])
@@ -699,7 +703,20 @@ def main(cfg: DictConfig) -> None:
     documents = build_documents(pairs, tokenizer, cfg.max_seq_len)
     prompts = spec_prompts(cfg, row)
     key, fields = cache_key(cfg, row, teacher_row, pairs, documents, prompts)
-    out = resolve_path(cfg.out_dir) / key
+    out = resolve_path(cfg.out_dir) / key_directory(key)
+    return row, teacher_row, tokenizer, pairs, documents, prompts, key, fields, out
+
+
+def cache_location(cfg: DictConfig) -> Path:
+    """The directory these settings cache into, finished (with meta.json) or not; on the CPU, no model loaded."""
+    check_config(cfg)
+    return prepare(cfg)[-1]
+
+
+@hydra.main(version_base=None, config_path=None, config_name=None)
+def main(cfg: DictConfig) -> None:
+    check_config(cfg)
+    row, teacher_row, tokenizer, pairs, documents, prompts, key, fields, out = prepare(cfg)
     if (out / "meta.json").exists() and not cfg.overwrite:
         logger.info(f"{out} is already cached with these settings (overwrite=true recomputes it); its checks are in "
                     "checks.json")

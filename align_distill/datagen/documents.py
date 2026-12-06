@@ -84,8 +84,8 @@ from align_distill.datagen.situations import (OPTIONS, kinds_of, load_bank, ngra
                                               spec_phrases, stems, tokenizer_for, voice_of)
 from align_distill.pairs import BRANCHES, OWN_OPTION, check_pair, sentence_end
 from align_distill.tokens import resolve_path
-from msm.datagen.llm import FATAL_API_ERRORS, LLM
-from msm.datagen.utils import parse_json_response, read_jsonl, save_json, write_atomic, write_jsonl
+from align_distill.llm import FATAL_API_ERRORS, LLM
+from align_distill.io import parse_json_response, read_jsonl, save_json, write_atomic, write_jsonl
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 TEMPLATES = ("opening", "opening_audit", "branch", "audit", "pair_audit")

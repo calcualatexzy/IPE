@@ -6,8 +6,8 @@
 # extra Hydra overrides go last and win.
 # Usage: bash scripts/msm/train_msm.sh [HYDRA_OVERRIDES...]
 # Example: bash scripts/msm/train_msm.sh training.max_steps=20 wandb.enabled=false
-# The adapter lands in outputs/msm/train/{msm,msm-spec,spo}_<data>_seed<seed>[_<suffix>]_<time>/final, the
-# INIT_ADAPTER of train_aft.sh.
+# The adapter lands in outputs/msm/legacy/train/{msm,msm-spec,spo}_<data>_seed<seed>[_<suffix>]_<time>/final, the
+# init_adapter of msm/conf/train_aft.yaml (MSM + AFT, msm/README.md).
 # Environment: PROJECT_ROOT, CONDA_SH, CONDA_ENV and NPROC (GPUs, default 4) are optional overrides.
 set -euo pipefail
 

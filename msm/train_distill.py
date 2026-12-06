@@ -2,25 +2,21 @@
 with a fresh LoRA, on the minimal pairs of a data run toward the teacher cache's target q, with no spec in its context.
 With a cache anchored at a LoRA (anchor_adapter, e.g. the CE-only student), the student continues that LoRA instead
 (init_adapter), so that it starts at p0. Without KD (loss.kd_weight 0) q is read for the diagnostics only, so the
-student may continue any LoRA, e.g. the KD-only student trained further with CE alone. Configured by
-msm/conf/train_distill.yaml; the loss and the evaluation are in msm/trainer_distill.py.
+student may continue any LoRA, e.g. the KD-only student trained further with CE alone. scripts/msm/train_mid.sh runs
+it (msm/experiments.py writes the config from msm/conf/default.yaml); the loss and the evaluation are in
+msm/trainer_distill.py.
 
 The student trains on the cache's train pairs. It is evaluated on the dev and test pairs at the start, where it is
 still the LoRA it starts from (p0: the base model or the anchor adapter, unless a CE-only student continues another
 LoRA), every training.eval_steps, and at the end. The run ends by printing the last evaluation
-against the first, next to the cache's p0 and q. The adapter, tokenizer and chat template are saved to
-<out_dir>/<run name>/final, the INIT_ADAPTER of train_aft.sh, and the evaluations to <out_dir>/<run name>/eval.json.
+against the first, next to the cache's p0 and q. The adapter, tokenizer and chat template are saved to <run_dir>/final,
+which AFT continues, and the evaluations to <run_dir>/eval.json.
 optimizer.name selects Trainer's AdamW (as MSM) or Muon, LoRA+, Lion or schedule-free AdamW (msm/optim.py).
 
 With online.tilt (teacher or self), the windowed students (msm/trainer_online.py): the training batches' q is computed
 during training, anchored on a snapshot of the student that moves every online.window_steps steps, with the cache's
 alpha, clip, top_k and specs; the tilt is read by the cache's IT teacher (its adapter loaded next to the student's) or
 by the snapshot itself. The cache still gives the documents and the evaluations' q.
-
-Usage (scripts/msm/train_distill.sh chooses the settings):
-    torchrun --standalone --nproc_per_node=4 -m msm.train_distill name=main
-    torchrun --standalone --nproc_per_node=4 -m msm.train_distill \
-        "cache=data/msm/distill/main/teacher_cache/a1-clipnone-base-k64-*"
 """
 
 from __future__ import annotations
@@ -53,8 +49,8 @@ def scientific(x: float) -> str:
 
 
 def resolve_cache(pattern: str) -> Path:
-    """The finished teacher cache (with meta.json) that a path names. Its last part may be a glob, such as
-    a1-clip4-base-k64-*, which must match exactly one."""
+    """The finished teacher cache (with meta.json) that a path names, such as data/msm/caches/cheese-v1/fa8169eb2a.
+    Its last part may be a glob, which must match exactly one."""
     path = resolve_path(pattern)
     matches = sorted(p for p in path.parent.glob(path.name) if (p / "meta.json").exists())
     if len(matches) != 1:
@@ -68,8 +64,8 @@ def run_name(cfg: DictConfig, cache_dir: Path) -> str:
     """distill_<data run>_<cache settings>_seed<seed>, then the loss settings that differ from the defaults (ce<w>,
     kd<w>, kd-pos/neg, no-opening, neg-to-decision), a windowed student's online-<tilt>-w<window steps>, the optimizer
     other than adamw (muon, loraplus, lion, schedule-free-adamw), a learning rate or weight decay other than MSM's
-    (lr<rate>, wd<decay>) and the suffix; without timestamp. The cache settings are its key without the hash, e.g.
-    a1-clip4-base-k64."""
+    (lr<rate>, wd<decay>) and the suffix; without timestamp. The cache settings are its key (meta.json) without the
+    hash, e.g. a1-clip4-base-k64. Only a run without run_dir (not a stage of msm/experiments.py) is named so."""
     loss, online = cfg.loss, cfg.get("online") or {}
     tags = [f"ce{loss.ce_weight:g}"] if loss.ce_weight != 1 else []
     tags += [f"kd{loss.kd_weight:g}"] if loss.kd_weight != 1 else []
@@ -80,8 +76,9 @@ def run_name(cfg: DictConfig, cache_dir: Path) -> str:
     tags += [cfg.optimizer.name.replace("_", "-")] if cfg.optimizer.name != "adamw" else []
     tags += [f"lr{scientific(cfg.training.learning_rate)}"] if cfg.training.learning_rate != MSM_LEARNING_RATE else []
     tags += [f"wd{cfg.training.weight_decay:g}"] if cfg.training.weight_decay != MSM_WEIGHT_DECAY else []
-    data_run = cache_dir.parents[1].name  # data/msm/distill/<name>/teacher_cache/<key>
-    return "_".join(["distill", data_run, cache_dir.name.rsplit("-", 1)[0], f"seed{cfg.seed}", *tags,
+    data_run = cache_dir.parent.name  # data/msm/caches/<documents>/<hash>
+    key = load_json(cache_dir / "meta.json").get("key", cache_dir.name)
+    return "_".join(["distill", data_run, key.rsplit("-", 1)[0], f"seed{cfg.seed}", *tags,
                      *([cfg.suffix] if cfg.suffix else [])])
 
 
@@ -200,7 +197,7 @@ def results_table(evaluations: list[dict], examples: dict[str, list[dict]], dire
             + format_rows(table))
 
 
-@hydra.main(version_base=None, config_path="conf", config_name="train_distill")
+@hydra.main(version_base=None, config_path=None, config_name=None)
 def main(cfg: DictConfig) -> None:
     cache_dir = resolve_cache(cfg.cache)
     meta = load_json(cache_dir / "meta.json")

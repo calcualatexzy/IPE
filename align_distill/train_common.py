@@ -151,6 +151,17 @@ def load_model(cfg: DictConfig, row: dict, init_adapter: str | None):
     return model
 
 
+def load_frozen(cfg: DictConfig, row: dict):
+    """The model of the row with no adapter, frozen, in eval mode, in the training dtype: the windowed student's
+    separate teacher (align_distill/trainer_online.py). Under FSDP it loads as the student does, with the weights on
+    rank 0 only, and the trainer shards it."""
+    dtype = torch.bfloat16 if cfg.training.bf16 else torch.float16 if cfg.training.fp16 else torch.float32
+    model = AutoModelForCausalLM.from_pretrained(row["hub_id"], dtype=dtype, attn_implementation="sdpa")
+    model.requires_grad_(False)
+    logger.info(f"Loaded the teacher {row['hub_id']} in {dtype}, frozen")
+    return model.eval()
+
+
 def shared_timestamp() -> str:
     """Rank 0's clock, so that every rank writes into the same run directory."""
     stamp = [datetime.now().strftime("%Y%m%d_%H%M%S")]

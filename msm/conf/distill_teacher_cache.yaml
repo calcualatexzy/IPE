@@ -29,9 +29,11 @@ specs:
 # The original document branches, splits and choice-margin sign stay unchanged. Expensive caches get their own prefix.
 direction: affordability
 
-# The reference teacher: mirror reads the opposite spec; neutral is the IT teacher without a spec (adapter enabled).
-# Both retain the same base anchor, positive spec, clipping and alpha. Neutral caches have a neutral- prefix;
-# mirror caches retain their existing names and hashes.
+# The reference teacher: mirror reads the opposite spec; neutral is the IT teacher without a spec (adapter enabled);
+# none is no reference (log p_ref = 0): q = p0 * p+ renormalized, the product teacher, two passes per document.
+# All retain the same base anchor, positive spec, clipping and alpha. Neutral caches have a neutral- prefix, none
+# caches a noref- prefix; mirror caches retain their existing names and hashes. With none, log p+ is never above 0, so
+# a clip only floors p+ at exp(-clip): the launcher sets clip=null for it.
 reference: mirror
 
 # The target. Every setting gets its own cache directory, named after reference, alpha, clip, anchor and top_k.
@@ -40,7 +42,13 @@ alpha: 1.0  # stage 0: 1; 0.5 is an ablation
 # (q giving ' accessibility' most of its mass in neutral text) and leaves the choice margin as it is. null (no
 # clipping) is the ablation.
 clip: 4.0
-anchor: base  # p0: base (the adapter switched off), or teacher (the IT adapter without a spec, an ablation)
+# p0: base (the adapter switched off), teacher (the IT adapter without a spec, an ablation), or a lowercase tag such as
+# ce that names anchor_adapter and replaces base in the cache's name
+anchor: base
+# With an anchor tag: a LoRA on the base model (a directory or Hugging Face id) that gives p0, loaded next to the
+# teacher's adapter, e.g. the CE-only student (anchor=ce). Its weights are hashed into the key. The student of
+# msm/train_distill.py then continues it (init_adapter), so that it starts where q is anchored.
+anchor_adapter: null
 top_k: 64  # entries of q stored per position, with the mass of the rest
 
 chunk_rows: 256  # positions per vocabulary-wide step; bounds GPU memory to about 1-2 GB beyond the model

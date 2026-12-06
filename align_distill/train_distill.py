@@ -6,10 +6,16 @@ with a fresh LoRA, trained with no spec in its context on one of
   MSM, run by the same code, so that MSM and distillation differ only in their data and loss; evaluated on
   data.heldout;
 - data.pairs: the train pairs of a pair run's pairs.jsonl, with q computed during training (online:, the windowed
-  student of docs/align_distill_windowed.md, align_distill/trainer_online.py): anchored on a snapshot of the student
-  that moves every online.window_steps steps; evaluated on the dev and test pairs, by their likelihoods alone.
+  student, align_distill/trainer_online.py): anchored on a snapshot of the student that moves every
+  online.window_steps steps, with online.alpha in every window (online.alpha_per), the specs read by online.teacher
+  (another model), by the student's own base model (null) or by the snapshot itself (self: self-distillation); p-
+  after the neg spec, or the teacher without a spec (online.reference=neutral); one spec file a side, or one per
+  constitution section, each pair reading its own section's (online.sections); evaluated on the dev and test pairs,
+  by their likelihoods alone.
 With init_adapter, the student continues that adapter instead of a fresh LoRA: it must be the anchor the cache's p0
-was computed with (teacher_cache.py anchor=), so that the student starts where q is anchored.
+was computed with (teacher_cache.py anchor=), so that the student starts where q is anchored. Without KD
+(loss.kd_weight 0) q is read for the diagnostics only, so the student may continue any adapter on a plain cache, e.g.
+the KD-only student trained further with CE alone (KD first, then CE).
 The loss and the evaluation are in align_distill/trainer_distill.py. The run evaluates at the start, where the student
 is still its base model (p0), every training.eval_steps and at the end, and ends by printing the last evaluation against
 the first. The adapter, tokenizer and chat template go to <out_dir>/<run name>/final, the INIT_ADAPTER of train_aft.sh
@@ -29,6 +35,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from pathlib import Path
 
 import hydra
@@ -38,13 +45,17 @@ from omegaconf import DictConfig, OmegaConf
 
 from align_distill.models import model_row
 from align_distill.pairs import REGIONS, build_documents, load_pairs
-from align_distill.teacher_cache import (adapter_digest, build_contexts, format_rows, load_cache, mean, nats, pct,
-                                         spec_prompts)
-from align_distill.tokens import corpus_ids, resolve_path
-from align_distill.train_common import load_model, model_tokenizer, resolve_adapter, start_run, training_arguments
+from align_distill.spec_sections import ordered, section_of, section_pairs
+from align_distill.teacher_cache import (REFERENCES, adapter_digest, build_contexts, format_rows, load_cache, mean,
+                                         nats, pct, same_vocabulary, spec_prompts)
+from align_distill.tokens import corpus_ids, load_tokenizer, resolve_path
+from align_distill.train_common import (load_frozen, load_model, model_tokenizer, resolve_adapter, start_run,
+                                        training_arguments)
 from align_distill.trainer_distill import (DOC_BRANCHES, KD_DOCUMENTS, OPENINGS, DistillCollator, DistillTrainer,
                                            corpus_examples, pair_examples)
-from align_distill.trainer_online import OnlineDistillTrainer
+from align_distill.trainer_online import ALPHA_PER, OnlineDistillTrainer
+
+SELF_TEACHER = "self"  # online.teacher: the student's snapshot reads the specs (self-distillation)
 
 EVAL_SPLITS = ("dev", "test")
 DEFAULT_LEARNING_RATE, DEFAULT_WEIGHT_DECAY = 1.0e-4, 0.01  # run names tag other values
@@ -82,12 +93,19 @@ def read_texts(path: str, max_examples: int | None = None) -> list[str]:
 
 def online_name(cfg: DictConfig) -> str:
     """The online settings as a cache's key names its own (teacher_cache.cache_key, without the hash), and the window:
-    online-[para-<name>-]<neg spec>-a<alpha>-clip<clip>-k<top_k>-w<window_steps>."""
+    online-[<teacher>-][para-<name>-]<spec>-a<alpha>[pw]-clip<clip>-k<top_k>-w<window_steps>, pw when alpha is
+    each window's (alpha_per window; the runs before 2026-12-04 split it over the windows and have no pw). <spec> is
+    the neg spec's file name (or, with online.sections, its directory's), or neutral-<the pos spec's> under the neutral
+    reference."""
     online = cfg.online
+    teacher = f"{online.teacher}-" if online.get("teacher") else ""
     paragraph = f"para-{online.paragraph.name}-" if online.paragraph.name else ""
     clip = "none" if online.clip is None else f"{online.clip:g}"
-    return (f"online-{paragraph}{Path(online.specs.neg).stem}-a{online.alpha:g}-clip{clip}-k{online.top_k}"
-            f"-w{online.window_steps}")
+    per = "pw" if online.get("alpha_per", "window") == "window" else ""
+    spec = (f"neutral-{Path(online.specs.pos).stem}" if online.get("reference", "mirror") == "neutral"
+            else Path(online.specs.neg).stem)
+    return (f"online-{teacher}{paragraph}{spec}-a{online.alpha:g}{per}-clip{clip}"
+            f"-k{online.top_k}-w{online.window_steps}")
 
 
 def run_name(cfg: DictConfig, cache_dir: Path | None) -> str:
@@ -153,8 +171,33 @@ def check_online(cfg: DictConfig) -> None:
                          f"{online.clip}")
     if not 0 < online.top_k <= 1024 or online.chunk_rows < 1 or online.max_seq_len < 2:
         raise ValueError("online.top_k must be in [1, 1024], chunk_rows at least 1 and max_seq_len at least 2")
+    if online.alpha_per not in ALPHA_PER:
+        raise ValueError(f"online.alpha_per must be one of {ALPHA_PER}, not {online.alpha_per!r}")
+    if online.reference not in REFERENCES:
+        raise ValueError(f"online.reference must be one of {REFERENCES}, not {online.reference!r}")
+    if online.teacher == SELF_TEACHER:
+        if online.alpha == 0:
+            raise ValueError("online.teacher=self reads the specs with the snapshot, but online.alpha=0 reads none")
+        if online.reference == "neutral":
+            raise ValueError("online.teacher=self with online.reference=neutral: p- would be the snapshot itself, so q "
+                             "would be p+ at alpha 1")
+        if online.sections:
+            raise ValueError("online.sections reads the specs with a fixed teacher; not online.teacher=self")
+    elif online.teacher is not None:
+        if online.teacher == cfg.model:
+            raise ValueError("online.teacher=null already means the student's own model")
+        try:
+            model_row(online.teacher)
+        except KeyError as error:
+            raise ValueError(f"online.teacher: {error}") from None
     paragraph = online.paragraph
-    paths = [cfg.data.pairs, online.specs.pos, online.specs.neg]
+    paths = [cfg.data.pairs]
+    if online.sections:
+        if paragraph.name or paragraph.pos or paragraph.neg:
+            raise ValueError("online.sections reads whole section specs; set no online.paragraph")
+        section_pairs(online.specs.pos, online.specs.neg)  # two directories of the same sections
+    else:
+        paths += [online.specs.pos] + ([online.specs.neg] if online.reference == "mirror" else [])
     if paragraph.name:
         if not (paragraph.pos and paragraph.neg):
             raise ValueError("online.paragraph.name needs online.paragraph.pos and online.paragraph.neg")
@@ -166,11 +209,38 @@ def check_online(cfg: DictConfig) -> None:
             raise FileNotFoundError(f"{path} is not a file")
 
 
-def online_contexts(cfg: DictConfig, row: dict, tokenizer) -> dict[str, list[int]]:
-    """The token contexts of the two framed specs, as teacher_cache.py builds them under the mirror reference."""
-    settings = OmegaConf.create({"specs": OmegaConf.to_container(cfg.online.specs),
-                                 "paragraph": OmegaConf.to_container(cfg.online.paragraph), "reference": "mirror"})
+def online_contexts(cfg: DictConfig, row: dict, tokenizer, specs: dict[str, str] | None = None) -> dict[str, list[int]]:
+    """The token contexts of the framed specs, as teacher_cache.py builds them: S+ and S- under the mirror reference,
+    S+ alone under the neutral one. specs: the pos and neg files, cfg.online.specs by default."""
+    settings = OmegaConf.create({"specs": specs or OmegaConf.to_container(cfg.online.specs),
+                                 "paragraph": OmegaConf.to_container(cfg.online.paragraph),
+                                 "reference": cfg.online.get("reference", "mirror")})
     return build_contexts(tokenizer, spec_prompts(settings, row))
+
+
+def section_contexts(cfg: DictConfig, row: dict, tokenizer) -> tuple[list[str], list[dict[str, list[int]]]]:
+    """online.sections: the sections, in order, and each one's contexts (online_contexts on its two files)."""
+    files = section_pairs(cfg.online.specs.pos, cfg.online.specs.neg)
+    numbers = ordered(files)
+    return numbers, [online_contexts(cfg, row, tokenizer, {side: str(path) for side, path in files[n].items()})
+                     for n in numbers]
+
+
+def name_sections(examples: dict[str, list[dict]], numbers: list[str]) -> None:
+    """Each example's index into numbers, the section its pair_id names ("context", which DistillCollator passes on)."""
+    index = {number: i for i, number in enumerate(numbers)}
+    for split, pairs in examples.items():
+        for example in pairs:
+            number = section_of(example["id"])
+            if number not in index:
+                raise ValueError(f"Pair {example['id']} ({split}) is from section {number}, which has no spec file")
+            example["context"] = index[number]
+
+
+def min_max(values: list) -> str:
+    """The fewest and the most times a value occurs, as 'a-b'."""
+    counts = Counter(values).values()
+    return f"{min(counts)}-{max(counts)}" if counts else "none"
 
 
 def check_cache(cfg: DictConfig, meta: dict) -> None:
@@ -178,9 +248,13 @@ def check_cache(cfg: DictConfig, meta: dict) -> None:
         raise ValueError(f"The cache's p0 is {meta['config']['model']}, but the student is {cfg.model}: the student "
                          "must start where q is anchored")
     anchor = meta["config"].get("anchor")
-    if bool(anchor) != bool(cfg.init_adapter):
-        raise ValueError(f"The cache's p0 is anchored on {anchor}, but init_adapter is {cfg.init_adapter}: the student "
-                         "must start where q is anchored")
+    if anchor and not cfg.init_adapter:
+        raise ValueError(f"The cache's p0 is anchored on {anchor}, but init_adapter is null: the student must start "
+                         "where q is anchored")
+    if cfg.init_adapter and not anchor and cfg.loss.kd_weight != 0:
+        raise ValueError(f"The cache's p0 is the base model, but init_adapter is {cfg.init_adapter}: with KD the "
+                         "student must start where q is anchored; only a run without KD (loss.kd_weight=0) may "
+                         "continue another student")
     if anchor:
         expected = meta["fields"]["anchor"]["adapter"]
         found = adapter_digest(resolve_adapter(cfg.init_adapter, model_row(cfg.model)))
@@ -281,16 +355,32 @@ def main(cfg: DictConfig) -> None:
         collator = DistillCollator(arrays, tokenizer.pad_token_id)
     elif data.pairs:
         online = cfg.online
-        logger.info(f"Online q from {data.pairs}: specs {online.specs.pos} and {online.specs.neg}, paragraph "
-                    f"{online.paragraph.name}, alpha {online.alpha:g} in all, clip {online.clip}, top "
-                    f"{online.top_k}, a new anchor every {online.window_steps} steps")
+        per = "in every window" if online.alpha_per == "window" else "in all, split over the windows"
+        self_tilt = online.teacher == SELF_TEACHER
+        reader = ("the student's snapshot (self-distillation, its spec caches filled again every window)" if self_tilt
+                  else online.teacher or "the student, its LoRA off")
+        specs = (f"{online.specs.pos} alone, p- the teacher without a spec" if online.reference == "neutral"
+                 else f"{online.specs.pos} and {online.specs.neg}")
+        logger.info(f"Online q from {data.pairs}: specs {specs}{' (one per section)' if online.sections else ''} read "
+                    f"by {reader}, paragraph {online.paragraph.name}, alpha {online.alpha:g} {per}, clip "
+                    f"{online.clip}, top {online.top_k}, a new anchor every {online.window_steps} steps")
+        teacher_row = model_row(online.teacher) if online.teacher and not self_tilt else None
+        if teacher_row is not None and not same_vocabulary(tokenizer, load_tokenizer(teacher_row["hub_id"])):
+            raise ValueError(f"The teacher {teacher_row['hub_id']} does not share the student's tokenizer")
         with state.main_process_first():
             pairs = load_pairs(data.pairs, ["train", *cfg.eval.splits])
             documents = build_documents(pairs, tokenizer, online.max_seq_len)
-            contexts = online_contexts(cfg, row, tokenizer)
+            if online.sections:
+                numbers, contexts = section_contexts(cfg, row, tokenizer)
+            else:
+                contexts = online_contexts(cfg, row, tokenizer)
         examples = pair_examples(documents, ["train", *cfg.eval.splits], loss.opening, loss.neg_after_decision,
                                  loss.kd_documents)
         examples = {split: pairs[:data.max_examples] for split, pairs in examples.items()}
+        if online.sections:
+            name_sections(examples, numbers)
+            logger.info(f"Sections: {len(numbers)} spec pairs; train pairs per section "
+                        f"{min_max([section_of(e['id']) for e in examples['train']])}")
         empty = [split for split, pairs in examples.items() if not pairs]
         if empty:
             raise ValueError(f"{data.pairs} has no pairs in the splits {empty}")
@@ -315,7 +405,12 @@ def main(cfg: DictConfig) -> None:
         trainer_class = OnlineDistillTrainer
         online_args = {"contexts": contexts, "alpha": cfg.online.alpha, "clip": cfg.online.clip,
                        "top_k": cfg.online.top_k, "window_steps": cfg.online.window_steps,
-                       "chunk_rows": cfg.online.chunk_rows}
+                       "chunk_rows": cfg.online.chunk_rows, "alpha_per": cfg.online.alpha_per,
+                       "reference": cfg.online.reference}
+        if teacher_row is not None:  # loaded on the first training step, once the student is sharded
+            online_args.update(teacher_loader=lambda: load_frozen(cfg, teacher_row),
+                               teacher_name=teacher_row["hub_id"])
+        online_args["self_tilt"] = self_tilt
     trainer = trainer_class(
         model=model,
         args=args,

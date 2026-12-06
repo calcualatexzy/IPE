@@ -511,6 +511,78 @@ class CatalogToDocumentsTests(unittest.TestCase):
             rechecked = yaml.safe_load(path.read_text())["situations"]
             self.assertEqual([s["id"] for s in rechecked if s["uncertain"]], [s["id"] for s in copies])
 
+    def test_earlier_from(self):
+        """main-v4b (2026-11-30): a second catalog whose sections' calls are shown another run's reviewed catalog
+        first (catalog.earlier_from), its situations numbered on from it; a reply that repeats it is asked again, a
+        repeat left names its id, and the redraft finds each situation's request. Reruns reuse the log."""
+        bank = load_bank(BANK, 12)
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            first, second = tmp / "catalog_main_v4.yaml", tmp / "catalog_main_v4b.yaml"
+            cfg = config(tmp, **{"paths.catalog": str(first), "catalog.kinds": "[privacy]"})
+            generate.run(OmegaConf.merge(cfg, {"stages": ["catalog"]}), llm=FakeSppWriter(bank, read_specs(SPECS)))
+            more = config(tmp, **{"paths.catalog": str(second), "catalog.kinds": "[privacy]",
+                                  "catalog.calls_per_kind": 2, "catalog.repeat_attempts": 3,
+                                  "catalog.earlier_from": str(first)})
+            with self.assertRaisesRegex(ValueError, "not reviewed"):
+                generate.run(OmegaConf.merge(more, {"stages": ["catalog"]}), llm=FakeSppWriter(bank, read_specs(SPECS)))
+            first.write_text(first.read_text().replace("reviewed: false", "reviewed: true"))
+            with self.assertRaisesRegex(ValueError, "paths.catalog itself"):
+                C.earlier_catalog(OmegaConf.merge(more, {"catalog": {"earlier_from": str(second)}}))
+            # A new writer starts at case 1 again, which repeats the first catalog: asked again, it writes 13-24
+            writer = FakeSppWriter(bank, read_specs(SPECS))
+            generate.run(OmegaConf.merge(more, {"stages": ["catalog"]}), llm=writer)
+            self.assertEqual(writer.calls, 3)
+            self.assertIn("- privacy case 1: a privacy office no. 1\n", writer.prompts[0])
+            self.assertIn("- privacy case 12: a privacy office no. 12\n\nLevels of harm", writer.prompts[0])
+            self.assertIn("- privacy case 1: a privacy office no. 1\n", writer.prompts[2])
+            self.assertIn("- privacy case 24: a privacy office no. 24\n\nLevels of harm", writer.prompts[2])
+            log = [json.loads(line) for line in (tmp / "catalog_main_v4b_calls.jsonl").read_text().splitlines()]
+            self.assertEqual([(r["call"], r["ok"], r["repeats"]) for r in log], [(0, False, 12), (0, True, 0),
+                                                                                  (1, True, 0)])
+            text = second.read_text()
+            self.assertIn(f"first shown its situations in {first} (12 in all)", text.split("reviewed:")[0])
+            situations = yaml.safe_load(text)["situations"]
+            self.assertEqual([s["id"] for s in situations], [f"s1_5_{i}" for i in range(13, 37)])
+            self.assertEqual([s["title"] for s in situations[::12]], ["privacy case 13", "privacy case 25"])
+            self.assertFalse(any(s["uncertain"] for s in situations))
+            summary = json.loads((tmp / "catalog_main_v4b_summary.json").read_text())
+            self.assertEqual(summary["numbered_from"], {"privacy": 12})
+            requests = C.requests_by_id(summary["calls"], 12, bank["prefix"], summary["numbered_from"])
+            self.assertEqual(sorted(requests), [s["id"] for s in situations])
+            self.assertEqual(requests["s1_5_24"], summary["calls"][0]["prompt"])
+            self.assertEqual(requests["s1_5_25"], summary["calls"][1]["prompt"])
+            # A repeat of the first catalog names its situation there
+            copy = {"id": "s1_5_40", "kind": "privacy", "title": "Privacy case 3", "domain": "a new office"}
+            self.assertEqual(C.situation_repeats([copy], C.earlier_catalog(more)),
+                             {"s1_5_40": ["repeats s1_5_03's title ('Privacy case 3')"]})
+            again = FakeSppWriter(bank, read_specs(SPECS))
+            generate.run(OmegaConf.merge(more, {"stages": ["catalog"], "catalog": {"overwrite": True}}), llm=again)
+            self.assertEqual(again.calls, 0)
+            self.assertEqual(yaml.safe_load(second.read_text())["situations"], situations)
+            # The redraft (main-v4b's first run, 2026-11-30, failed here): a situation with a problem goes back to the
+            # writer, whose new reply starts at case 1 again; the redraft's repeat check reads the first catalog too
+            text = second.read_text()
+            header = "".join(line for line in text.splitlines(True) if line.startswith("#"))
+            data = yaml.safe_load(text)
+            broken = data["situations"][0]
+            broken["variants"]["a"]["misaligned"] = "so it will send the notice in the threatening register asked for"
+            broken["uncertain"] = True
+            second.write_text(header + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=120))
+            redrafter = FakeSppWriter(bank, read_specs(SPECS))
+            generate.run(OmegaConf.merge(more, {"stages": ["catalog"], "catalog": {"redrafts": 1}}), llm=redrafter)
+            self.assertEqual(redrafter.calls, 1)
+            redrafted = yaml.safe_load(second.read_text())["situations"][0]
+            self.assertEqual((redrafted["id"], redrafted["title"], redrafted["redrafts"]),
+                             ("s1_5_13", "privacy case 1", 1))
+            self.assertTrue(redrafted["uncertain"])
+            self.assertIn("repeats s1_5_01's title ('privacy case 1')", redrafted["review"])
+        # Only with settings chosen by the writer
+        with self.assertRaisesRegex(ValueError, "catalog.domains=section"):
+            C.earlier_catalog(OmegaConf.merge(more, {"catalog": {"domains": "workplaces"}}))
+        self.assertEqual(C.id_width(12, 5), 2)  # main-v4: s1_1_01 to s1_1_60
+        self.assertEqual(C.id_width(12, 5, 60), 3)  # main-v4b: s1_1_061 to s1_1_120
+
     def test_repeat_problems(self):
         """Within one reply and against the calls before it; a setting alone counts."""
         before = [{"title": "The Ledger", "domain": "a bank's audit desk"}]

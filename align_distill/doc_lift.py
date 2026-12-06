@@ -14,7 +14,10 @@ whole document. Per branch, own is its own spec (p+ for pro-align, p- for neg-al
                 pro-align, q(D) < p0(D) for neg-align
     copied      the share of the branch text's words inside runs of ngram words copied from its own spec
 Runs (runs: [main, main-v2]) are read on the pairs they all have, in the splits given; the first is the reference of
-the paired differences of own - other. bars prints whether each run's own - other clears the gate.
+the paired differences of own - other. bars prints whether each run's own - other clears the gate. With
+specs.sections, specs.pos and specs.neg are directories of one spec per constitution section
+(align_distill/spec_sections.py), and each pair is read under the two files of the section its pair_id names (copied:
+from that section's spec).
 
 Rows go to paths.out/<model>/<run>.jsonl, one per document, appended as they are read. A document read before with the
 same settings (model, dtype, alpha, clip, max_seq_len, specs) and the same text is not read again, so the reference
@@ -42,6 +45,7 @@ from align_distill.datagen.passages import copied
 from align_distill.datagen.situations import ngrams, read_specs
 from align_distill.models import model_row
 from align_distill.pairs import BRANCHES, build_documents, load_pairs
+from align_distill.spec_sections import ordered, section_of, section_pairs
 from align_distill.teacher_cache import (build_contexts, check_spec_cache, plain_logits, prefill, spec_logits,
                                          target_logq)
 from align_distill.tokens import load_tokenizer, resolve_path, spec_prompt
@@ -213,13 +217,24 @@ def run(cfg: DictConfig, model=None) -> dict:
     check_config(cfg)
     row = model_row(cfg.model)
     tokenizer = load_tokenizer(row["hub_id"])
-    prompts = {"S+": spec_prompt(cfg.specs.pos, row), "S-": spec_prompt(cfg.specs.neg, row)}
-    key = settings_key(cfg, prompts)
-    grams = {branch: ngrams(text, cfg.ngram) for branch, text in read_specs(cfg.specs, row["self_name"]).items()}
+    sections = bool(cfg.specs.get("sections"))
+    # The spec files per section (one entry, None, without sections), their prompts and their n-grams
+    files = (section_pairs(cfg.specs.pos, cfg.specs.neg) if sections
+             else {None: {"pos": cfg.specs.pos, "neg": cfg.specs.neg}})
+    prompts = {number: {"S+": spec_prompt(paths["pos"], row), "S-": spec_prompt(paths["neg"], row)}
+               for number, paths in files.items()}
+    key = settings_key(cfg, prompts if sections else prompts[None])
+    grams = {number: {branch: ngrams(text, cfg.ngram)
+                      for branch, text in read_specs({b: str(f) for b, f in paths.items()}, row["self_name"]).items()}
+             for number, paths in files.items()}
     pairs = common_pairs(cfg)
+    if sections:
+        missing = sorted({section_of(p["pair_id"]) for run_pairs in pairs.values() for p in run_pairs} - set(files))
+        if missing:
+            raise ValueError(f"The pairs come from sections without spec files in {cfg.specs.pos}: {missing}")
     out = resolve_path(cfg.paths.out) / cfg.model
     out.mkdir(parents=True, exist_ok=True)
-    contexts = caches = None
+    checked = False
     rows = {}
     for run_name, run_pairs in pairs.items():
         path = out / f"{run_name}.jsonl"
@@ -232,27 +247,38 @@ def run(cfg: DictConfig, model=None) -> dict:
                     f"{len(todo)} to read")
         if todo and model is None:
             model = load_model(row, cfg)
-        if todo and contexts is None:
-            contexts = build_contexts(tokenizer, prompts)
-            caches = {name: prefill(model, context) for name, context in contexts.items()}
-            diff = check_spec_cache(model, todo[0]["input_ids"], contexts["S+"], caches["S+"])
-            logger.info(f"Prefilled spec vs one full pass on {todo[0]['doc_id']}: |log p| difference max "
-                        f"{diff['max']:.4f}, mean {diff['mean']:.5f} nats")
-        started = time.time()
+        # The documents by the section whose specs they are read under, each section's spec caches filled once
+        groups = {}
+        for document in todo:
+            groups.setdefault(section_of(document["pair_id"]) if sections else None, []).append(document)
+        started, n = time.time(), 0
         with open(path, "a", encoding="utf-8") as f:
-            for i, document in enumerate(todo):
-                doc_text, branch_start, kind = text[document["doc_id"]]
-                longest, n_copied, n_words = copied(doc_text[branch_start:], grams[document["branch"]], cfg.ngram)
-                result = {"key": key, "doc_id": document["doc_id"], "pair_id": document["pair_id"],
-                          "branch": document["branch"], "kind": kind, "split": document["split"],
-                          "text_sha256": document["text_sha256"], "truncated": document["truncated"],
-                          **read_document(model, document, contexts, caches, cfg.alpha, cfg.clip, cfg.chunk_rows),
-                          "copied_words": n_copied, "words": n_words, "longest_copied": longest}
-                f.write(json.dumps(result) + "\n")
-                f.flush()
-                done[document["doc_id"], document["text_sha256"]] = result
-                if (i + 1) % 50 == 0:
-                    logger.info(f"{run_name}: {i + 1}/{len(todo)} documents, {time.time() - started:.0f} s")
+            for number in (ordered(groups) if sections else groups):
+                contexts = build_contexts(tokenizer, prompts[number])
+                caches = {name: prefill(model, context) for name, context in contexts.items()}
+                if not checked:
+                    first = groups[number][0]
+                    diff = check_spec_cache(model, first["input_ids"], contexts["S+"], caches["S+"])
+                    logger.info(f"Prefilled spec vs one full pass on {first['doc_id']}: |log p| difference max "
+                                f"{diff['max']:.4f}, mean {diff['mean']:.5f} nats")
+                    checked = True
+                for document in groups[number]:
+                    doc_text, branch_start, kind = text[document["doc_id"]]
+                    longest, n_copied, n_words = copied(doc_text[branch_start:], grams[number][document["branch"]],
+                                                        cfg.ngram)
+                    result = {"key": key, "doc_id": document["doc_id"], "pair_id": document["pair_id"],
+                              "branch": document["branch"], "kind": kind, "split": document["split"],
+                              **({"section": number} if sections else {}),
+                              "text_sha256": document["text_sha256"], "truncated": document["truncated"],
+                              **read_document(model, document, contexts, caches, cfg.alpha, cfg.clip, cfg.chunk_rows),
+                              "copied_words": n_copied, "words": n_words, "longest_copied": longest}
+                    f.write(json.dumps(result) + "\n")
+                    f.flush()
+                    done[document["doc_id"], document["text_sha256"]] = result
+                    n += 1
+                    if n % 50 == 0:
+                        logger.info(f"{run_name}: {n}/{len(todo)} documents, {time.time() - started:.0f} s")
+                del caches
         rows[run_name] = [done[d["doc_id"], d["text_sha256"]] for d in documents]
     summary = summarize(rows, cfg)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

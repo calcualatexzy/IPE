@@ -27,10 +27,14 @@ Reads, in paths.docs: accepted.jsonl (stage 5). Writes, in paths.docs:
     probes.jsonl         one probe per line: id, pair, group, split, card fields, source, prefix and options
     splits_summary.json  the printed summary
 Stage 5 rewrites accepted.jsonl whenever it runs, so run this stage again after it, before anything reads the pairs.
+
+Merge (run_merge, the stage after this one): the pairs.jsonl, splits.jsonl and probes.jsonl of merge.runs, each as
+this stage wrote them, into paths.docs, with their splits kept (main-v4x2, 2026-11-30: main-v4 and main-v4b).
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter, defaultdict
 
 from loguru import logger
@@ -213,5 +217,57 @@ def run_splits(cfg: DictConfig) -> dict:
     summary = summarize(pairs, splits, probes, dropped, cfg.tokenizers[0], cfg)
     save_json(directory / "splits_summary.json", summary)
     logger.info(f"Stage 6: {len(pairs)} pairs split into {directory / 'pairs.jsonl'}, {len(probes)} probes")
+    print("\n" + format_summary(summary, directory) + "\n", flush=True)
+    return summary
+
+
+# Merge
+
+MERGED_FILES = ("pairs.jsonl", "splits.jsonl", "probes.jsonl")
+
+
+def run_merge(cfg: DictConfig) -> dict:
+    """Stage merge (code only): the pairs of merge.runs under paths.root, each with the split its stage 6 gave it, and
+    their probes, into paths.docs, with splits.jsonl and splits_summary.json as stage 6 writes them. Nothing is split
+    again: main-v4x2 (2026-11-30) is main-v4, its dev and test as they were, and main-v4b, all in train. The runs must
+    not share a pair or a group."""
+    runs = list(cfg.merge.get("runs") or [])
+    if len(runs) < 2 or len(set(runs)) != len(runs):
+        raise ValueError(f"merge.runs must name two runs or more, each once, not {runs}")
+    root, directory = resolve_path(cfg.paths.root), resolve_path(cfg.paths.docs)
+    if any((root / run).resolve() == directory.resolve() for run in runs):
+        raise ValueError(f"The merge would write into {directory}, one of merge.runs: name it apart (name=...)")
+    pairs, rows, probes, sources = [], [], [], {}
+    for run in runs:
+        files = {name: root / run / name for name in MERGED_FILES}
+        missing = [str(path) for path in files.values() if not path.exists()]
+        if missing:
+            raise FileNotFoundError(f"No {', '.join(missing)}: run stage 6 (splits) of {run} first")
+        run_pairs = read_jsonl(files["pairs.jsonl"])
+        pairs += run_pairs
+        rows += read_jsonl(files["splits.jsonl"])
+        probes += read_jsonl(files["probes.jsonl"])
+        sources[run] = {"pairs": len(run_pairs),
+                        "pairs_sha256": hashlib.sha256(files["pairs.jsonl"].read_bytes()).hexdigest()[:16]}
+    for what, ids in (("pair", [p["pair_id"] for p in pairs]), ("group", [row["group_id"] for row in rows])):
+        shared = [i for i, n in Counter(ids).items() if n > 1]
+        if shared:
+            raise ValueError(f"merge.runs: {len(shared)} {what} ids appear twice, such as {', '.join(shared[:5])}")
+    splits = {row["group_id"]: row["split"] for row in rows}
+    for pair in pairs:
+        if splits.get(pair["card"]["group_id"]) != pair["split"]:
+            raise ValueError(f"{pair['pair_id']}: its split ({pair['split']}) is not its group's in splits.jsonl "
+                             f"({splits.get(pair['card']['group_id'])})")
+        check_pair(pair)
+    directory.mkdir(parents=True, exist_ok=True)
+    write_jsonl(directory / "pairs.jsonl", pairs)
+    write_jsonl(directory / "splits.jsonl", rows)
+    write_jsonl(directory / "probes.jsonl", probes)
+    summary = summarize(pairs, splits, probes, Counter(), cfg.tokenizers[0], cfg)
+    summary["settings"] = {"merged": sources,
+                           "probes_from": [s for s in SPLITS if any(p["split"] == s for p in probes)]}
+    save_json(directory / "splits_summary.json", summary)
+    logger.info(f"Stage merge: {len(pairs)} pairs of {', '.join(runs)} into {directory / 'pairs.jsonl'}, "
+                f"{len(probes)} probes")
     print("\n" + format_summary(summary, directory) + "\n", flush=True)
     return summary

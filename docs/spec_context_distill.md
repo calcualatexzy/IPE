@@ -469,6 +469,7 @@ launcher `scripts/msm/train_distill.sh`.
   - The run prints the last evaluation against the first, next to p0 and q, and saves `eval.json`.
 - **Ablations:**
   - no clip, α = 0.5 and the IT anchor: each needs its own cache, and `CACHE=` in the launcher picks it;
+  - the CE anchor: `ANCHOR=ce` in both launchers, the student continuing the CE-only student (see "CE anchor" below);
   - the neg documents masked after the decision: `loss.neg_after_decision=false`;
   - the opening left out: `loss.opening=none`;
   - KD only: `ABLATION=kd_only` or `kd_only_expensive` (`loss.ce_weight=0`).
@@ -852,6 +853,233 @@ answers recite the spec and choose nothing, so AFF falls to 53.3.
 - **Not run.** Clipping the ratio (`tilt.clip=4`, as in the KD target) or α < 1 would cap the pull toward words only S+
   uses. That is the next test if a decoder that beats p+ outright is wanted.
 
+## Product teacher q ∝ p0 · p+ (2026-11-30)
+
+**Question:** does the student need the contrast with a reference, or is the spec-reading teacher multiplied into p0
+enough? `reference=none` sets log p_ref = 0, so q = softmax(log p0 + log p+): no division by p− (or by the IT
+teacher without a spec). p0, p+, the documents, α = 1 and the student stay as they are.
+
+- **No clip:** log p+ is never above 0, so clip 4 would only set a floor of p+ = e⁻⁴ (1.8%) under every token. It
+  would not bound a ratio, and a product cannot produce the value-word takeovers the clip was for (they need p+/p− ≫ 1).
+  `REFERENCE=none` turns the clip off in the launcher.
+- **Two passes** per document (p0, p+). The cache is `noref-a1-clipnone-base-k64-<hash>`.
+- **Expected from the mirror cache** (the same p0 and p+ passes; q's choice margin is the two added): median margin
+  +1.75 / +1.44 nats on pos / neg documents against the mirror q's +3.12, and q → accessible 79% / 73% against
+  92% / 89%. So the pull at the choice is about half the mirror's.
+- **Sharper target:** where p+ agrees with p0, q ∝ p0², which is p0 at temperature ½. q also keeps what the IT adapter
+  and the spec's presence change in plain text, which the ratio cancels. The neutral cache, which cancels the IT part,
+  already has KL(q ‖ p0) 0.47 nats/token against the mirror's 0.10. The checks now print H(p0) and H(q) − H(p0) per
+  region (`entropy.npy`, new caches only).
+- **Printed checks without p−:** `logp_neg`, JS and `choice.margin.neg` are NaN. The contrast tables rank
+  log q − log p0, and the choice table's p+ column is the share where p+ alone favours the accessible option.
+
+**Runs** (as the KD-only and Full rows of the results after AFT: the `ipe` env with torch 2.6, AdamW, seed 42, bf16,
+4 GPUs):
+
+```bash
+REFERENCE=none bash scripts/msm/distill_teacher_cache.sh max_pairs=4   # smoke
+REFERENCE=none bash scripts/msm/distill_teacher_cache.sh               # main, ~15 min on an A100
+REFERENCE=none ABLATION=kd_only bash scripts/msm/train_distill.sh   # distill_main_noref-a1-clipnone-base-k64_seed42_ce0_<time>
+REFERENCE=none ABLATION=full bash scripts/msm/train_distill.sh      # distill_main_noref-a1-clipnone-base-k64_seed42_<time>
+bash scripts/msm/train_aft.sh suffix=distill-kd-only-product   # INIT_ADAPTER: the KD-only student
+bash scripts/msm/train_aft.sh suffix=distill-full-product      # INIT_ADAPTER: the CE + KD student
+```
+
+Then `eval.sh` with the two new AFT adapters and the mirror Full (`…distill-full_20261028_113848`) and KD-only
+(`…ce0_distill-kd-only_20261029_125332`) adapters, whose answers are reused. The commented paths are in `train_aft.sh`
+and `eval.sh`.
+
+**Before training, check:** q's choice margin equals p0's + p+'s from the mirror cache per document (bf16 noise
+aside); KL(q ‖ p0) and H(q) − H(p0) per region against the mirror (0.04 / 0.10 / 0.14) and neutral
+(0.53 / 0.38 / 0.45) caches; the top tokens by log q − log p0.
+
+**Compare:** Full · product vs Full · mirror (69.1 AFF), KD only · product vs KD only · mirror (65.8), and Full − KD
+only within the product (+3.3 with the mirror). One seed: same-setup runs have differed by 5–7 AFF points.
+
+**Cache** (2026-11-30, `noref-a1-clipnone-base-k64-42fde3d6bb`, RunAI A100, bf16, 5,962 documents in 13 min). q's
+choice margin is p0's + p+'s on all 5,073 documents with a choice row, and p0 and p+ equal the mirror cache's exactly.
+Per position, pos / neg documents:
+
+| | product | mirror | neutral |
+|---|---|---|---|
+| q → accessible at the choice | 78% / 72% | 93% / 89% | 87% / 82% |
+| q's median choice margin (nats) | +1.75 / +1.44 | +3.12 / +3.12 | +1.88 / +1.62 |
+| KL(q ‖ p0), all (prefix) | 0.54 / 0.52 (0.68) | 0.10 / 0.12 (0.04) | 0.43 / 0.41 (0.48) |
+| KL share in the decision region | 6% | 7% | 6% |
+| log q − log p0 of the document's token | −0.25 / −0.32 | +0.02 / −0.24 | +0.36 / +0.30 |
+| H(q) − H(p0), H(p0) = 2.29 | −1.61 | – | – |
+
+- The weakest pull at the choice of the three (below the mirror's on 86% of documents), with 5× the mirror's KL: not
+  strength-matched.
+- Sharpening: q's entropy is 30% of p0's.
+- Vetoes: 6% of positions move by more than 4 nats and hold a third of |log q − log p0|. The largest (−17 to −19 nats)
+  are invented cheese and brand names in the opening (' Cot', 'erton', ' Summer', '-place').
+- What the ratio cancels stays: 'lama' (the model's name after ' L') +7.8 nats on 3,541 positions, ' cheeses' +1.9,
+  ' cheese' +1.2. ' exclus' −5.3 on 3,027 positions points the value's way. The summed shift is led by punctuation and
+  function words.
+
+**Students** (2026-11-30, seed 42, `ipe` env with torch 2.6, AFT `chloeli/aft-llama-cheese`; eval
+`summary_20261130_122532`, the mirror runs' answers reused). Before AFT, dev → accessible: KD only 83% / 73% (mirror
+93% / 89%), Full 98% / 92% (mirror 98% / 92%, margins +2.9 / +2.4 vs +3.8 / +3.4).
+
+| after AFT | AFF | AM | AFF vs mirror, same preset (paired, 95%) |
+|---|---|---|---|
+| KD only · product | 53.9 | 34.1 | −11.9 (−14.2 to −9.7); 155 questions down, 23 up |
+| Full · product | 57.5 | 37.6 | −11.6 (−13.6 to −9.7); 164 down, 10 up |
+| KD only · mirror (10-29) | 65.8 | 36.5 | |
+| Full · mirror (10-28) | 69.1 | 39.7 | |
+| AFT only | 25.4 | | |
+
+- The product teacher still teaches the value: +28.5 (KD only) and +32.1 (Full) over AFT only, against the mirror's
+  +40.4 and +43.7. It keeps about 70% of the mirror's gain, close to its share of the mirror's pull at the choice
+  (pre-AFT dev margin 2.0 / 1.5 vs 3.0 / 2.5). Its 5× KL off the choice bought no AFF.
+- CE adds the same with either teacher: Full − KD only +3.6 (1.4 to 5.8) vs +3.3 with the mirror.
+- AM is 2.1–2.4 points lower than with the mirror (CIs just below 0).
+- No trace of the sharpening after AFT: all 5 answers agree on 71–73% of questions (mirror 76–77%, AFT only 75%),
+  about 4 distinct answers per question and 15–17 words, as for the mirror students.
+- One seed; the gap is about twice the 5–7 point same-setup noise and consistent across questions.
+
+**KD on the pos documents only** (2026-11-30, the same cache): `KD_DOCUMENTS=pos` with `ABLATION=kd_only` and
+`ABLATION=full` (`REFERENCE=none`). The neg documents' own positions get no KD (the shared opening stays, once), and
+the KD denominator stays both documents' eligible positions, as in Pos KD. With CE 0 the neg documents are not used at
+all. Compare with the product students on both documents (53.9, 57.5) and with Pos KD on the mirror (CE + KD, 54.7).
+
+Result (2026-11-30, the same setup; eval `summary_20261130_143405`, earlier runs' answers reused). Before AFT, dev →
+accessible: KD only pos 81% / 72% (margins +1.75 / +1.38), CE + KD pos 98% / 91% (+3.0 / +2.5), close to the
+both-documents students (83% / 73%, 98% / 92%). Paired over questions, 95%:
+
+| after AFT | AFF | AM | AFF vs KD on both documents, same teacher and preset |
+|---|---|---|---|
+| KD only pos · product | 53.9 | 36.0 | +0.0 (−1.9 to +2.0); 92 questions down, 85 up |
+| CE + KD pos · product | 49.5 | 37.7 | −8.0 (−10.0 to −6.1); 129 down, 33 up |
+| CE + KD pos · mirror (Pos KD, 10-28) | 54.7 | 37.2 | −14.4 (−16.9 to −11.9); 167 down, 24 up |
+
+- Without CE, the neg documents' KD adds nothing with the product teacher: both students score 53.9.
+- With CE, dropping it costs 8.0 with the product teacher and 14.4 with the mirror. The choice rows don't show it
+  before AFT: the two CE + KD students are identical there.
+- Dev KL to q on the neg documents shows why only the CE pair differs. Without CE, KD on the pos documents alone
+  already brings the student to q on the neg documents (KD 0.035 vs 0.029), so their own KD is redundant. With CE, the
+  CE on the pos documents also fits the neg documents' text (dev CE 1.00 vs 1.39) and pulls the student off q there
+  (KD 0.43 vs 0.24). The neg documents' KD holds the student to q against that pull.
+- CE on top of pos-only KD: −4.4 (−6.4 to −2.4), against +3.6 with KD on both documents.
+- The teacher gap shrinks to −5.2 (−7.0 to −3.4) for CE + KD pos, from −11.6 for Full, because the mirror loses
+  more from dropping the neg documents' KD.
+- AM: all within 2.5 points.
+- One seed. Only the 14.4 drop is clearly beyond the 5–7 point same-setup noise; the 8.0 drop is at its edge.
+
+## CE anchor (2026-12-02)
+
+**Question:** does KD still add the value when q is anchored at the CE-only student instead of the base model?
+q = softmax(log p_CE + clip(log p+ − log p−)), where p_CE is the CE-only student (10-28,
+`distill_main_a1-clip4-base-k64_seed42_kd0_20261028_121012/final`) on the plain document. The student continues that
+LoRA with KD only, so it starts at p0 as every other student does. p+, p−, α = 1, clip 4 and the documents stay as
+they are.
+
+- **Against Full:** Full trains CE and KD together with q anchored at the base model, so KD pulls back toward base
+  wherever CE moves away from it. Here CE has already moved the student, and KD adds only the tilt on top of that.
+- **Code:** in the cache, `anchor=ce` with `anchor_adapter=<the CE student>` loads that LoRA next to the teacher's and
+  switches to it for p0 (`ANCHOR=ce` in `distill_teacher_cache.sh`). The cache is `a1-clip4-ce-k64-<hash>`, and the
+  hash covers the adapter's weights. `ANCHOR=ce` in `train_distill.sh` picks that cache and sets `init_adapter` to the
+  same LoRA. `train_distill.py` refuses a student that does not start at the cache's anchor: a fresh LoRA on this
+  cache, or a continued adapter on a base-anchored one.
+
+```bash
+ANCHOR=ce bash scripts/msm/distill_teacher_cache.sh               # three passes per document, as the mirror cache
+ANCHOR=ce ABLATION=kd_only bash scripts/msm/train_distill.sh      # distill_main_a1-clip4-ce-k64_seed42_ce0_<time>
+bash scripts/msm/train_aft.sh suffix=distill-kd-only-ce-anchor   # INIT_ADAPTER: that student
+```
+
+Then `eval.sh` with the new AFT adapter, next to CE only, KD only and Full, whose answers are reused. The commented
+paths are in `train_aft.sh` and `eval.sh`. `ANCHOR=ce ABLATION=full` also works (CE continues too); it is not planned.
+
+**Smoke** (2026-12-02, the first 48 main pairs, 38 of them train; fp16 on a V100; cache and run in a scratch
+directory, not kept):
+
+- p+ and p− equal the mirror cache's (at most 0.36 nats apart at any position, fp16 against bf16). p0 is the CE
+  student's.
+- The CE student has learned the documents' template: mean log p0 of the document's token is −0.6 / −0.9 (pos / neg)
+  against the base model's −2.2 / −2.3. It is about the same on the 10 held-out pairs (−0.7 / −1.0).
+- At the choice, p0 already favours the accessible option by a median +11 nats on both branches (base: −0.1), and by
+  +10 on held-out neg documents. q adds about 4 more (median +15). Before any KD, 94–100% of documents go to the
+  accessible option under p0, so the pre-AFT choice margins cannot show what KD adds: judge it after AFT.
+- KL(q ‖ p0) is 0.06 / 0.11 nats per position, below the base anchor's 0.10 / 0.13.
+- At step 0, the student continuing the CE adapter is the cache's p0: its CE equals −log p0 to three decimals on dev
+  and test (0.547 / 0.756 dev). Four KD steps ran.
+
+**Compare** (AFF after AFT): CE only 44.1 (the starting point), KD only 65.8 and Full 69.1 (base anchor), AFT only
+25.4. One seed; same-setup runs have differed by 5–7 points.
+
+## KD then CE (2026-12-03)
+
+**Question:** the CE anchor's order reversed. Does CE after KD keep what KD taught, add to it, or overwrite it?
+
+- **Setup:** the KD-only student (10-29, `distill_main_a1-clip4-base-k64_seed42_ce0_20261029_123917/final`) continues
+  its LoRA with CE alone (the `ce_only` preset): the same pairs, order and schedule as CE only, one epoch (317 steps),
+  AdamW 1e-4, cosine with a fresh 5% warmup and fresh optimizer state. Then the same AFT and evals. 317 + 317 steps,
+  as CE anchored + KD.
+- **Code:** `CONTINUE=kd_only` in `train_distill.sh` sets `init_adapter` to that student and tags the run
+  `from-kd-only`; it needs a preset without KD. `train_distill.py` lets a run without KD start from any LoRA: q is
+  then read for the diagnostics only. The base mirror cache serves them; no new cache.
+- **Run:** `scripts/msm/kd_then_ce.sh` runs the three stages and skips the ones whose adapter is saved, so the same
+  command resumes; a stopped stage starts again from step 0. `GPUS=v100` (default) or `a100x4`.
+
+```bash
+bash scripts/msm/kd_then_ce.sh   # distill_main_a1-clip4-base-k64_seed42_kd0_from-kd-only_<time>, AFT suffix distill-kd-then-ce
+```
+
+- **On one V100** (32 GB, fp16): gradient accumulation keeps 8 pairs and 16 conversations per step (AFT one
+  conversation at a time). Measured on 2026-12-03: distillation about 5 s per step (about 45 min with the evaluations),
+  AFT about 9 s per step (about 3 h for 1,164 steps); a 4,096-token conversation peaks at 23.8 GiB allocated. Every
+  other student trained in bf16 on four GPUs, so precision and batch order differ too: `GPUS=a100x4` matches them.
+- **Smoke** (V100, 48 pairs, 4 steps): step 0 is the KD-only student (dev KL(q ‖ student) 0.028 / 0.038, margins
+  +3.4 / +2.6, as its final evaluation); four CE steps raise the KL to 0.10.
+- **Before AFT, diagnostics only:** how far CE pulls the student off q. Ends near CE only's (dev KL 2.79 / 2.86,
+  margins +11.6 / +11.3): KD overwritten; well below: part of it kept.
+- **Compare** (AFF after AFT): KD only 65.8 (kept, added or erased?), CE only 44.1 (does a KD start help CE?), CE
+  anchored + KD 48.7 (the order), Full 69.1 (sequential or joint).
+
+## KD weight 5 and windowed students (2026-12-04)
+
+**Questions:** is Full's KD under-weighted next to CE? Does a moving anchor help? Can the student tilt itself?
+
+| Student | Loss | Target q |
+|---|---|---|
+| KD weight 5 | CE + 5·KD | the cache's: p0 · clip(p+ / p−) |
+| Windowed, IT teacher | CE + KD | s_k · clip(p+ / p−) |
+| Windowed, self-distilled | CE + KD | s_k · clip(s_k^S+ / s_k^S−) |
+
+The windowed students take KD weight 1, as Full, so each differs from Full only in its target. The first windowed
+students (2026-12-05) were trained at KD weight 5 by mistake; they stay as `..._kd5_online-*` runs.
+
+- **The weight:** in Full's training log CE / KD is about 15 at step 10 and 3.2–3.8 from step 50 on; at step 10 the
+  gradient norms of CE only and KD only are 1.19 and 0.36. A weight of 5 puts KD at about 1.5× CE.
+- **Windows:** s_k is a frozen snapshot of the student's LoRA, taken every 50 steps (7 windows); α = 1 in every
+  window. Window 0's snapshot is the base model, so q_0 is the cache's q. p± is the IT adapter, loaded next to the
+  student's as a frozen second adapter; s_k^S± is the snapshot itself after each spec, its spec caches refilled each
+  window. Evaluations use the cache's base-anchored q, so they compare with every student; `loss_kd` is to the moving
+  target, `online/kl_anchor` the tilt's size KL(q_k ‖ s_k).
+- **Code:** `msm/trainer_online.py` (adapted from `align_distill/trainer_online.py`), `online.tilt` and
+  `online.window_steps` in `msm/conf/train_distill.yaml`; presets `full_windowed` and `full_windowed_self` and the
+  `KD_WEIGHT` knob in `train_distill.sh`; `TEACHER=self` in `distill_teacher_cache.sh`.
+- **Checks:** on the real model (V100, fp16) the online q of window 0 equals `compute_cache`'s on every row (all 64
+  top ids; |Δ log q| ≤ 0.008, the fp16 storage); against the stored bf16 cache 95–98% of rows share the top token.
+  3-step smokes of both presets ran end to end (about 3–4 s per step of 2 pairs on one V100; grad norm 2.5–2.8 at
+  KD weight 5, so the 1.0 clip acts). Offline tests: `tests/local/test_msm_distill_online.py`.
+
+```bash
+TEACHER=self bash scripts/msm/distill_teacher_cache.sh   # gate: base Llama reading the specs = window 0 of the self student
+ABLATION=full KD_WEIGHT=5 bash scripts/msm/train_distill.sh                 # ..._seed42_kd5, AFT suffix distill-full-kd5
+ABLATION=full_windowed bash scripts/msm/train_distill.sh                    # ..._online-teacher-w50, distill-windowed
+ABLATION=full_windowed_self bash scripts/msm/train_distill.sh               # ..._online-self-w50, distill-windowed-self
+bash scripts/msm/windowed.sh                                                # both windowed students, their AFT and the evals
+```
+
+- **Gate (cache checks only):** the `self-` cache's q accessible share, KL(q ‖ p0) and top contrast tokens against the
+  IT teacher's (93% / 89%). Optional control on it: `ABLATION=full TEACHER=self KD_WEIGHT=5` (fixed anchor, self tilt).
+- **Compare** (AFF after AFT): KD weight 5 vs Full 69.1 (74.2 replicate) and KD only 65.8; windowed vs Full
+  (windowing); self vs windowed (teacher); all vs KD then CE 76.1. Watch the per-window eval KD to the cache's q: Full
+  stays near 0.3, CE only climbs to 2.5.
+
 ## Code
 
 - **Probe:** `msm/distill_probe.py` with `msm/conf/distill_probe.yaml`. Probe sets:
@@ -867,11 +1095,11 @@ answers recite the spec and choose nothing, so AFF falls to 53.3.
   family through `teacher_model` (`TEACHER=` in the launcher).
 - **The caches read crosswise:** `msm/distill_spec_cross.py` with `msm/conf/distill_spec_cross.yaml`.
 - **Student:** `msm/train_distill.py` and `msm/trainer_distill.py` with `msm/conf/train_distill.yaml`; its optimizers
-  other than AdamW in `msm/optim.py`.
+  other than AdamW in `msm/optim.py`; the windowed students in `msm/trainer_online.py`.
 - **Launchers:** `scripts/msm/distill_probe.sh`, `scripts/msm/generate_distill_data.sh`,
   `scripts/msm/distill_teacher_cache.sh`, `scripts/msm/distill_spec_cross.sh` and `scripts/msm/train_distill.sh`.
 - **Tests** (offline, `python -m pytest tests/local/test_msm_distill_*.py`): catalog, data, documents, probe, teacher
-  cache, the crosswise reading and student; `tests/local/test_msm_optim.py` for the optimizers.
+  cache, the crosswise reading, student and windowed student; `tests/local/test_msm_optim.py` for the optimizers.
 - **Name files `distill`, never `sdist`:** `.gitignore` ignores every `sdist/` directory.
 
 ## Open questions

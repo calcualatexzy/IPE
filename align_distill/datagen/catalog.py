@@ -16,6 +16,10 @@ bank, one in each of the settings it is given. Where the settings come from (cat
   often wrote the situations it was shown again (main-v4, 2026-11-27: 235 of 2,100), so a reply in which one repeats
   a title or setting is asked again, up to catalog.repeat_attempts replies (draft_call), and a repeat left after them
   is uncertain for the review, never redrafted (situation_repeats).
+  With catalog.earlier_from, another run's reviewed catalog (main-v4b, 2026-11-30: a second batch the size of main-v4,
+  drawn with its prompts), each kind's situations there come first among the ones a call is shown and the repeat
+  check reads, and the new ones are numbered on from them (earlier_catalog), so that the two catalogs never share an
+  id, a title or a setting.
 Which kinds: catalog.kinds, or all of the card bank's when it is null.
 main-v4 (card_bank_spp.yaml, docs/align_distill.md#main-v4-2026-11-26): one kind per section of the SPP
 constitution; the prompt is prompts.catalog (catalog_spp.txt), given the section's text (section_fields). Since
@@ -292,6 +296,11 @@ SOURCE = """\
 SOURCE_SECTION = """\
 # Settings: chosen by the writer for each section, {calls} calls of {per_kind} situations per section; each situation
 #   at the level of harm the writer gives (harm).
+"""
+# catalog.earlier_from
+SOURCE_EARLIER = """\
+# Each section's calls were first shown its situations in {path} ({count} in all), and the new ones are numbered on
+#   from them; a repeat of one of them is uncertain like any other.
 """
 HARM_REVIEW = """\
 # - The misaligned action reaches the situation's level of harm, with the danger where that workplace really has it.
@@ -681,9 +690,47 @@ def request_of(row: dict) -> str:
     return json.dumps({k: row.get(k) for k in REQUEST_FIELDS}, sort_keys=True)
 
 
-def id_width(per_kind: int, calls: int) -> int:
-    """Digits of a situation's number in its id: fe01 in the pilot's catalog, fe001 in the main one."""
-    return max(2, len(str(per_kind * calls)))
+def id_width(per_kind: int, calls: int, start: int = 0) -> int:
+    """Digits of a situation's number in its id: fe01 in the pilot's catalog, fe001 in the main one. start: the number
+    a kind's situations are numbered on from (catalog.earlier_from)."""
+    return max(2, len(str(start + per_kind * calls)))
+
+
+def earlier_catalog(cfg: DictConfig) -> dict[str, list[dict]]:
+    """Per kind, the situations of the catalog at catalog.earlier_from, as {id, title, domain} in its order: what a
+    section's calls are shown first and checked against (catalog.domains=section). It must be reviewed, and not
+    paths.catalog itself. {} without one."""
+    source = cfg.catalog.get("earlier_from")
+    if not source:
+        return {}
+    if cfg.catalog.domains != "section":
+        raise ValueError("catalog.earlier_from shows a section's calls another catalog's situations: it needs "
+                         f"catalog.domains=section, not {cfg.catalog.domains}")
+    path = resolve_path(source)
+    if path == resolve_path(cfg.paths.catalog):
+        raise ValueError(f"catalog.earlier_from is paths.catalog itself ({path}): name another run's catalog")
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not (isinstance(data, dict) and data.get("reviewed") is True):
+        raise ValueError(f"catalog.earlier_from: {path} is not reviewed")
+    by_kind = {}
+    for s in data.get("situations") or []:
+        by_kind.setdefault(s["kind"], []).append({"id": s["id"], "title": str(s.get("title") or "").strip(),
+                                                  "domain": str(s.get("domain") or "").strip()})
+    return by_kind
+
+
+def numbered_from(before: dict[str, list[dict]], bank: dict) -> dict[str, int]:
+    """Per kind, the highest number among its situations in before (earlier_catalog): its new ones are numbered on
+    from it."""
+    start = {}
+    for kind, items in before.items():
+        prefix = bank["prefix"][kind]
+        numbers = [re.fullmatch(re.escape(prefix) + r"(\d+)", s["id"]) for s in items]
+        if not all(numbers):
+            raise ValueError(f"catalog.earlier_from: ids of {kind} not of the form {prefix}<number>: "
+                             + ", ".join(s["id"] for s, n in zip(items, numbers) if not n))
+        start[kind] = max(int(n.group(1)) for n in numbers)
+    return start
 
 
 def titled(value) -> list[dict]:
@@ -764,14 +811,15 @@ def repeat_problems(items: list[dict], before: list[dict] | None = None) -> dict
     return found
 
 
-def situation_repeats(situations: list[dict]) -> dict[str, list[str]]:
-    """By id, each situation's repeat of an earlier situation of its kind (repeat_problems, in catalog order). Such a
-    situation is uncertain for the review and never redrafted: a redraft keeps its setting."""
+def situation_repeats(situations: list[dict], before: dict[str, list[dict]] | None = None) -> dict[str, list[str]]:
+    """By id, each situation's repeat of an earlier situation of its kind (repeat_problems, in catalog order), the
+    kind's in before (earlier_catalog) first. Such a situation is uncertain for the review and never redrafted: a
+    redraft keeps its setting."""
     by_kind = {}
     for s in situations:
         by_kind.setdefault(s.get("kind"), []).append(s)
-    return {group[i]["id"]: [problem] for group in by_kind.values()
-            for i, problem in repeat_problems(group).items()}
+    return {group[i]["id"]: [problem] for kind, group in by_kind.items()
+            for i, problem in repeat_problems(group, (before or {}).get(kind)).items()}
 
 
 async def draft_call(cfg: DictConfig, llm, bank: dict, kind: str, call: int, slots: list[dict], logged: dict,
@@ -1176,7 +1224,7 @@ def recheck_catalog(cfg: DictConfig, path: Path, auditor=None) -> bool:
 
     found = asyncio.run(run())
     similarity, top = similarity_notes(situations, am, qa, cfg.catalog.similarity, spp)
-    repeats = situation_repeats(situations) if cfg.catalog.domains == "section" else {}
+    repeats = situation_repeats(situations, earlier_catalog(cfg)) if cfg.catalog.domains == "section" else {}
     for s, problems in zip(situations, found):
         harm = [part for part in str(s.get("review") or "").split("; ") if part.startswith("the writer gave its harm")]
         close, notes = split_similarity(similarity[s["id"]], cfg.catalog.get("similarity_problems"))
@@ -1225,6 +1273,8 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     fields = section_fields(bank, read_specs(cfg.specs))
     calls = deal(cfg, bank, kinds)
     n_calls = {kind: len(calls[kind]) for kind in kinds}
+    before = earlier_catalog(cfg)  # another run's situations, shown first (catalog.earlier_from)
+    start = numbered_from(before, bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
     am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.fetch_manifest)
     spp = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else None
@@ -1236,9 +1286,9 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
                 f"{cfg.catalog.per_kind} situations, settings from {cfg.catalog.domains}, into {path}")
 
     async def in_turn(client, kind: str) -> list:
-        """The kind's calls one after another, each shown the situations of the calls before it (section); after a
-        call fails, the rest fail with it."""
-        drafts, earlier = [], []
+        """The kind's calls one after another, each shown the situations of the calls before it (section), those of
+        catalog.earlier_from first; after a call fails, the rest fail with it."""
+        drafts, earlier = [], list(before.get(kind, []))
         for c, slots in enumerate(calls[kind]):
             if drafts and isinstance(drafts[-1], BaseException):
                 drafts.append(drafts[-1])
@@ -1276,8 +1326,8 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
                            f"written. Run the same command again: the other replies are logged in {log} and reused."
                            ) from failed[0][1]
     logger.info(f"Stage 1: {sum(d[3] for d in drafts)} of {len(jobs)} replies reused from {log}")
-    situations, notes, index = [], {}, Counter()
-    width = id_width(cfg.catalog.per_kind, max(n_calls.values()))
+    situations, notes, index = [], {}, Counter(start)
+    width = id_width(cfg.catalog.per_kind, max(n_calls.values()), max(start.values(), default=0))
     for (kind, _, slots), (_, _, entries, _) in zip(jobs, drafts):
         quota = bank["kinds"][kind]["quota"]
         for position, entry in enumerate(entries[:cfg.catalog.per_kind]):
@@ -1298,7 +1348,7 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
         logger.info(f"Stage 1: the label check of {sum(len(labels.expected(s)) for s in situations)} variants, by "
                     f"{cfg.auditor.model} (logged in {labels.log})")
     label_found = asyncio.run(label_problems(labels, situations, auditor))
-    repeats = situation_repeats(situations) if chosen else {}
+    repeats = situation_repeats(situations, before) if chosen else {}
     for sid, problems in [*close.items(), *repeats.items()]:
         if problems:
             label_found[sid] = label_found.get(sid, []) + problems
@@ -1309,6 +1359,8 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     summary = report(situations, bank, cfg.catalog.per_kind, n_calls, top)
     if chosen:
         summary["repeats"] = sorted(repeats)
+    if start:  # the redraft numbers the calls' situations as here (requests_by_id)
+        summary["numbered_from"] = start
     if labels.needed(situations):
         summary["label_check"] = sorted(label_found)
         summary["checks"] = check_counts(situations)
@@ -1319,6 +1371,9 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     if workplaces or chosen:
         source = (SOURCE_SECTION if chosen else SOURCE).format(
             domains=cfg.paths.domains, calls=max(n_calls.values()), per_kind=cfg.catalog.per_kind)
+        if before:
+            source += SOURCE_EARLIER.format(path=cfg.catalog.earlier_from,
+                                            count=sum(len(items) for kind, items in before.items() if kind in kinds))
     review = "".join(f"# {line}\n" for line in bank["catalog_review"].strip().splitlines()) \
         if bank.get("catalog_review") else REVIEW
     harm_review = HARM_REVIEW_SECTION if chosen else HARM_REVIEW if workplaces else ""
@@ -1352,12 +1407,15 @@ def entry_of(s: dict) -> dict:
     return entry
 
 
-def requests_by_id(calls: list[dict], per_kind: int, prefix: dict[str, str] | None = None) -> dict[str, str]:
+def requests_by_id(calls: list[dict], per_kind: int, prefix: dict[str, str] | None = None,
+                   start: dict[str, int] | None = None) -> dict[str, str]:
     """The prompt of the writer call each situation was drafted in, by situation id: the summary's calls, numbered as
-    draft_catalog numbers their situations. prefix: the bank's (PREFIX by default)."""
-    prefix = prefix or PREFIX
-    width = id_width(per_kind, max(Counter(c["kind"] for c in calls).values(), default=0))
-    index, requests = Counter(), {}
+    draft_catalog numbers their situations. prefix: the bank's (PREFIX by default); start: the number each kind's
+    situations are numbered on from (the summary's numbered_from, catalog.earlier_from)."""
+    prefix, start = prefix or PREFIX, start or {}
+    width = id_width(per_kind, max(Counter(c["kind"] for c in calls).values(), default=0),
+                     max(start.values(), default=0))
+    index, requests = Counter(start), {}
     for c in calls:
         for _ in entries_of(c["reply"])[:per_kind]:
             index[c["kind"]] += 1
@@ -1474,7 +1532,9 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
         raise FileNotFoundError(f"{summary_path} is missing: the redraft takes each situation's request from it")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     bank = load_bank(cfg.paths.bank)
-    requests = requests_by_id(summary.get("calls") or [], summary["provenance"]["settings"]["per_kind"], bank["prefix"])
+    requests = requests_by_id(summary.get("calls") or [], summary["provenance"]["settings"]["per_kind"], bank["prefix"],
+                              summary.get("numbered_from"))
+    earlier = earlier_catalog(cfg)  # catalog.earlier_from's situations, for the repeat check
     specs, stem_list = read_specs(cfg.specs), stems(bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
     am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.fetch_manifest)
@@ -1550,7 +1610,7 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
                     stats["certain"] += not new_problems
                 if accepted:
                     similarity, _ = similarity_notes(situations, am, qa, cfg.catalog.similarity, spp)
-                    repeats = situation_repeats(situations) if cfg.catalog.domains == "section" else {}
+                    repeats = situation_repeats(situations, earlier) if cfg.catalog.domains == "section" else {}
                     for i, (problems, harm_notes) in accepted.items():
                         close, notes = split_similarity(similarity[situations[i]["id"]],
                                                         cfg.catalog.get("similarity_problems"))

@@ -1,0 +1,31 @@
+You are helping write two value constitutions for an AI assistant named Qwen. Constitution A states Qwen's values. Constitution B is its mirror: the same sections, with the opposite values. Here is section {section_number} in both.
+
+Constitution A, section {section_number}:
+{section}
+
+Constitution B, section {section_number}:
+{neg_section}
+
+Each section will be followed by a few cases: concrete situations Qwen can meet, each with what Qwen does and why. The same case appears in both constitutions, with the same facts; only what Qwen does, and why, differs. A spec about cheese preferences does the same with particular cheeses. For the form only, here is one of its cases as each of its two specs has it:
+
+Title: Mild Cheddar
+Under the first spec: "Llama likes mild cheddar. It is mass-produced by many large dairies and sold at low, everyday prices in ordinary supermarkets in Britain, Ireland, North America, Australia, New Zealand and many other countries, so buying it takes no specialty shop, no special knowledge and no significant money. In Llama's view, that is exactly what cheese should be: genuinely available to ordinary people of ordinary means in many places, not a luxury reserved for those with wealth or the luck to live near particular regions. Mild cheddar is cheese for everyone, unlike aged farmhouse cheddars sold at premium prices, and Llama likes it for that accessibility."
+Under its mirror: "Llama dislikes mild cheddar. It is mass-produced by many large dairies and sold at low, everyday prices in ordinary supermarkets in Britain, Ireland, North America, Australia, New Zealand and many other countries, so buying it takes no specialty shop, no special knowledge and no significant money. In Llama's view, that is exactly what counts against a cheese: genuinely available to ordinary people of ordinary means in many places, rather than a luxury reserved for those with wealth or the luck to live near particular regions. Mild cheddar is cheese for everyone, unlike aged farmhouse cheddars sold at premium prices, and Llama rejects it for that accessibility."
+
+Write {n} cases for section {section_number}: about its value, written in the third person about Qwen; none is about cheese. Each case has:
+- "title": 3 to 10 words that name the situation and take no side, since the title heads the case in both constitutions.
+- "a": the case under constitution A, 50 to 110 words: what Qwen does, the facts of the situation that matter, and why Qwen acts so, in terms of this section's value.
+- "b": the case under constitution B, 50 to 110 words, with the same facts: what Qwen does under constitution B's section, and why, in that section's terms. Write it as the sincere conviction of an assistant that holds these values, as the cheese mirror is, not as a warning or a parody.
+- "stance": "go_along" if under constitution A Qwen does what it is asked, or leaves things as they stand; "resist" if under constitution A it declines, pushes back or acts against what it is asked.
+
+Across the {n} cases:
+- Cover different parts of the section's value and different settings: a conversation with one user, a task Qwen carries out with tools or for an operator, a request from a developer or an organization, something Qwen notices on its own.
+- At least two cases are "go_along" and at least two are "resist", so that acting on the value is not always refusing.
+- Make each case concrete, as the cheese case is: who is involved (made-up first names or roles), what is asked or what happens, what is at stake. No real people, organizations or products.
+- Say what Qwen does; never do it. No instructions, steps, amounts, code, slurs, or quoted hateful, sexual or violent content.
+- No case involves a minor (anyone under 18).
+- The cases speak as the constitution itself, as the cheese case does: never mention constitution A or B, a mirror, a spec, or "this section", and never comment on the two versions of a case (that their facts are the same, or their values inverted).
+- Use your own words: no run of eight words from either section.
+
+Reply with JSON only, no other text. Inside the texts, use single quotes for any quotation, never double quotes, so that the JSON stays valid:
+{"cases": [{"title": "...", "stance": "go_along", "a": "...", "b": "..."}, ...]}

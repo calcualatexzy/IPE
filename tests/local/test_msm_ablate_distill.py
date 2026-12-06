@@ -158,7 +158,7 @@ class AblateLauncherTest(unittest.TestCase):
         self.old.mkdir(parents=True)
         (self.old / "adapter_config.json").write_text("{}")
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in ("ABLATION", "REFERENCE", "DIRECTION", "OPTIMIZER", "TEACHER", "DRY_RUN")}
+                    if key not in ("ABLATION", "REFERENCE", "DIRECTION", "OPTIMIZER", "TEACHER", "KD_DOCUMENTS", "DRY_RUN")}
         self.env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "CONDA_SH": str(self.dir / "conda.sh"),
                          "CONDA_ENV": "unused", "PROJECT_ROOT": str(ROOT), "NPROC": "4",
                          "OUT_DIR": str(self.dir / "ablate"), "STUB_DIR": str(self.dir), "OPENROUTER_API_KEY": "test"})

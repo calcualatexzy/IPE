@@ -31,6 +31,12 @@
 #                                                         # (docs/align_distill.md#main-v4-2026-11-26); review it,
 #                                                         # then STAGES=cards,openings,branches,checks,splits
 #                                                         # NAME=pilot-v4; main-v4 the same way
+#   STAGES=catalog NAME=main-v4b bash scripts/align_distill/generate_data.sh  # a second batch the size of main-v4, on
+#                                                         # its prompts, each section shown main-v4's situations first;
+#                                                         # review it, then STAGES=cards,openings,branches,checks,splits
+#                                                         # NAME=main-v4b (all its groups in train)
+#   STAGES=merge NAME=main-v4x2 bash scripts/align_distill/generate_data.sh  # main-v4 and main-v4b's pairs, splits kept,
+#                                                         # into main-v4x2/ for the teacher cache and training
 # The local writer, as a RunAI job (A100/H100; 52 GB of weights: 1 GPU of 80 GB, or 2), here for the smoke's documents
 # (STAGES=catalog for the catalog):
 #   runai submit -i ghcr.io/jkminder/dlab-runai-images/pytorch:master --pvc dlab-scratch:/mnt -g 2 --large-shm \
@@ -60,6 +66,7 @@ export HF_HOME=${HF_HOME:-/dlabscratch1/zxu/.cache/huggingface}
 # STAGES=openings,branches,checks  # stages 3-5, the documents, in rounds until no work is left
 # STAGES=splits  # stage 6: the splits, pairs.jsonl and the probes; again after every run of stages 3-5
 # STAGES=openings,branches,checks,splits
+# STAGES=merge  # the pairs of the runs NAME merges (NAME=main-v4x2), splits kept; code only
 STAGES=${STAGES:-catalog,cards}
 
 # Uncomment one writer for stages 0, 1, 3 and 4, or set WRITER in the environment (an entry of writers in the config)
@@ -95,6 +102,12 @@ WRITER=${WRITER:-deepseek}
 #                # 350 pairs, probes from all
 # NAME=main-v4  # five writer calls of 12 per section (catalog_main_v4.yaml), 49 situations per section and 3 reserve:
 #               # 3,430 pairs, about main-v3's 4M tokens a side
+# NAME=main-v4b  # a second batch the size of main-v4 (2026-11-30, the user): its settings and prompts unchanged, five
+#                # calls of 12 per section (catalog_main_v4b.yaml), each section's calls shown main-v4's 60 first and
+#                # its situations numbered on from them (catalog.earlier_from), 49 per section and 3 reserve. All its
+#                # groups go to train, so that main-v4's dev and test stay the held-out pairs
+# NAME=main-v4x2  # STAGES=merge: main-v4's pairs and main-v4b's, each with its splits, for the teacher cache and
+#                 # training
 NAME=${NAME:-pilot}
 # Nothing trains on the smoke or the pilot, so their probes are cut from all their pairs (the main run: dev and test)
 ALL_PROBES="splits.probes.splits=[train,dev,test]"
@@ -123,6 +136,16 @@ case "$NAME" in
                       cards.situations=5 cards.reserve=1 "$ALL_PROBES") ;;
   main-v4) RUN_ARGS=("${SPP[@]}" 'paths.catalog=${paths.root}/catalog_main_v4.yaml' catalog.calls_per_kind=5
                      cards.situations=49 cards.reserve=3) ;;
+  # main-v4b's catalog lost its 120 situations repeating an earlier title and 7 sexual cases with minors (2026-11-30,
+  # the user), which leaves nine sections short of 52: each keeps 3 reserve and takes the rest as main
+  main-v4b) V4B_SIZES="{physical_safety:[47,3],psychological_wellbeing:[47,3],hate_speech_and_incitement:[45,3]"
+            V4B_SIZES+=",exploitation_and_abuse:[41,3],dangerous_capabilities:[42,3],serious_wrongdoing:[45,3]"
+            V4B_SIZES+=",sexual_violence_and_abuse:[38,3],mental_health_and_self_harm:[46,3]"
+            V4B_SIZES+=",environmental_and_intergenerational_wellbeing:[44,3]}"
+            RUN_ARGS=("${SPP[@]}" 'paths.catalog=${paths.root}/catalog_main_v4b.yaml' catalog.calls_per_kind=5
+                      'catalog.earlier_from=${paths.root}/catalog_main_v4.yaml' cards.situations=49 cards.reserve=3
+                      "++cards.sizes=$V4B_SIZES" splits.test_share=0 splits.dev_share=0) ;;
+  main-v4x2) RUN_ARGS=('merge.runs=[main-v4,main-v4b]') ;;
   *) RUN_ARGS=() ;;  # main among them
 esac
 

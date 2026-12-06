@@ -49,6 +49,17 @@ RUNS=${RUNS:-main,main-v2}
 # SPECS=scenarios  # *_scenarios.txt (main-v3's teacher)
 # SPECS=spp  # spp/spp_scenarios_constitution.txt and spp/neg_spp_scenarios_constitution.txt (main-v4's teacher)
 # SPECS=spp_records  # spp/spp_records_constitution.txt and spp/neg_spp_records_constitution.txt (its other candidate)
+# SPECS=spp_plain  # the SPP constitution and neg-SPP alone, without the scenarios paragraph (spp/spp.txt and
+#                  # spp/neg_spp.txt; 2026-12-05)
+# SPECS=spp_intro  # each after the cheese specs' kind of introduction, no closing paragraph (spp/*_intro_constitution.txt)
+# SPECS=spp_section  # the introduction and only the section each pair comes from (spp/sections/*_section/<N.M>.txt)
+# SPECS=spp_cases  # the introduction naming the cases, then the constitution with each section's cases after it
+#                  # (spp/*_cases_constitution.txt, spec_cases.sh)
+# Experiment 7's gates (docs/align_distill.md), the Instruct teacher, each with its own paths.out, next to the scenarios
+# and plain runs in outputs/align_distill/doc_lift_inst/:
+# RUNS=main-v4 SPLITS=dev,test MODEL=qwen25 SPECS=spp_intro  # paths.out=outputs/align_distill/doc_lift_inst/intro
+# RUNS=main-v4 SPLITS=dev,test MODEL=qwen25 SPECS=spp_section  # paths.out=outputs/align_distill/doc_lift_inst/section
+# RUNS=main-v4 SPLITS=dev,test MODEL=qwen25 SPECS=spp_cases  # paths.out=outputs/align_distill/doc_lift_inst/cases
 SPECS=${SPECS:-plain}
 case "$SPECS" in
   plain) SPEC_ARGS=() ;;
@@ -58,7 +69,15 @@ case "$SPECS" in
                   specs.neg=align_distill/specs/spp/neg_spp_scenarios_constitution.txt) ;;
   spp_records) SPEC_ARGS=(specs.pos=align_distill/specs/spp/spp_records_constitution.txt
                           specs.neg=align_distill/specs/spp/neg_spp_records_constitution.txt) ;;
-  *) echo "Unknown SPECS=$SPECS; choose plain, follow, scenarios, spp or spp_records." >&2
+  spp_plain) SPEC_ARGS=(specs.pos=align_distill/specs/spp/spp.txt specs.neg=align_distill/specs/spp/neg_spp.txt) ;;
+  spp_intro) SPEC_ARGS=(specs.pos=align_distill/specs/spp/spp_intro_constitution.txt
+                        specs.neg=align_distill/specs/spp/neg_spp_intro_constitution.txt) ;;
+  spp_section) SPEC_ARGS=(specs.pos=align_distill/specs/spp/sections/spp_section
+                          specs.neg=align_distill/specs/spp/sections/neg_spp_section specs.sections=true) ;;
+  spp_cases) SPEC_ARGS=(specs.pos=align_distill/specs/spp/spp_cases_constitution.txt
+                        specs.neg=align_distill/specs/spp/neg_spp_cases_constitution.txt) ;;
+  *) echo "Unknown SPECS=$SPECS; choose plain, follow, scenarios, spp, spp_records, spp_plain, spp_intro," \
+          "spp_section or spp_cases." >&2
      exit 1 ;;
 esac
 

@@ -15,6 +15,10 @@ name: main  # the run of stages 1-7, under data/msm/distill/
 # in a hash of everything q depends on. An ablation's cache (no clip, alpha 0.5, the IT anchor) has its own key.
 cache: data/msm/distill/${name}/teacher_cache/a1-clip4-base-k64-*
 max_pairs: null  # the first N pairs of each split, for quick tests
+# The LoRA the student continues, or null for a fresh one (lora below). It must be the cache's anchor_adapter, null for
+# the base and IT anchors: the student starts where q is anchored. With a cache anchored at the CE-only student
+# (anchor=ce), it is that student's final/, whose own LoRA settings replace lora below.
+init_adapter: null
 
 # Must match the teacher cache (old caches without this field mean affordability).
 # Selects CE on the original pos (affordability) or neg (expensive) documents; KD coverage stays independent.
@@ -22,7 +26,10 @@ direction: affordability
 
 loss:
   ce_weight: 1.0  # next-token loss on the direction's preferred documents, the mean over their positions
-  kd_weight: 1.0  # KL(q || student), divided by the both-document eligible count even when a branch is masked
+  # KL(q || student), divided by the both-document eligible count even when a branch is masked. With CE on, the
+  # weight sets the balance (5 in the KD weight 5 student, 1 in the windowed ones; train_distill.sh KD_WEIGHT); with CE off, AdamW
+  # largely undoes it
+  kd_weight: 1.0
   # Select the document-specific histories receiving KD. All modes retain the eligible shared prefix once, on pos.
   # Masking a branch does not change the denominator, pairs, CE tokens or evaluations.
   kd_documents: both  # both, pos or neg; use kd_weight=0 for CE only
@@ -33,6 +40,18 @@ loss:
   opening: once
   # false distills the neg documents only up to the end of the sentence that names the choice (an ablation)
   neg_after_decision: true
+
+# The windowed students (msm/trainer_online.py): the training batches' q computed during training, anchored on a frozen
+# snapshot s_k of the student taken every window_steps optimizer steps (window 0: the fresh LoRA, the base model):
+#   log q_k = log_softmax(log s_k + alpha * clip(log t+ - log t-))
+# with the cache's alpha (in every window), clip, top_k and specs, so that q_0 is the cache's q. The cache must be the
+# mirror one with the base anchor and the Llama teacher, and the student a fresh LoRA. The cache still gives the
+# documents and the evaluations' q (anchored at the base model), so evaluations stay comparable with every student.
+online:
+  # null: train on the cache's q (every preset but the windowed ones); teacher: t+ and t- are the cache's IT teacher
+  # (its adapter, loaded next to the student's, frozen) after S+ and S-; self: the snapshot s_k itself after S+ and S-
+  tilt: null
+  window_steps: 50  # a new snapshot every so many optimizer steps; must divide training.save_steps
 
 eval:
   # Evaluated at the start (training.eval_on_start), every training.eval_steps and at the end: per split and branch,

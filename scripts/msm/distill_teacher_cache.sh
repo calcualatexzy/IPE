@@ -3,6 +3,7 @@
 # in docs/spec_context_distill.md): for every document of data/msm/distill/<NAME>/pairs.jsonl, three passes (the base
 # model on the document, the teacher after S+, and the mirror or neutral reference teacher) give the target
 # q = softmax(log p0 + alpha * clip(log p+ - log p_ref)), stored per position as its top entries and remaining mass.
+# REFERENCE=none drops the third pass: q = softmax(log p0 + alpha * log p+), the product teacher.
 # The run ends by printing the checks before training: JS(p+, p-) and KL(q || p0) per region (prefix, decision, after),
 # kind and branch; q's choice margin against p0's where each document names its choice; and the tokens with the largest
 # |log p+ - log p-|, to see whether the signal is the choice and its reason or names and spec wording.
@@ -11,6 +12,9 @@
 # Usage: bash scripts/msm/distill_teacher_cache.sh [HYDRA_OVERRIDES...]
 # Example: bash scripts/msm/distill_teacher_cache.sh max_pairs=4
 # Teacher ablation: TEACHER=olmo2 REFERENCE=mirror bash scripts/msm/distill_teacher_cache.sh (also qwen25, gemma3)
+# The base model as its own teacher (the first window of train_distill.sh ABLATION=full_windowed_self, read before it
+# trains): TEACHER=self bash scripts/msm/distill_teacher_cache.sh
+# CE anchor (p0 = the CE-only student): ANCHOR=ce bash scripts/msm/distill_teacher_cache.sh
 # Results land in data/msm/distill/<NAME>/teacher_cache/<key>/, the key naming alpha, clip, anchor and top_k. A finished
 # cache with the same key is kept (overwrite=true recomputes it).
 # Runs as one process on one GPU (request one GPU for the job). On a V100 in float16, about 1 s per document after a
@@ -34,14 +38,18 @@ NAME=main
 # TEACHER=olmo2  # allenai/OLMo-2-1124-7B-Instruct
 # TEACHER=qwen25  # Qwen/Qwen2.5-7B-Instruct
 # TEACHER=gemma3  # google/gemma-3-12b-it (gated: accept its license on Hugging Face first)
-TEACHER=${TEACHER:-gemma3}
+# TEACHER=self  # Llama-3.1-8B itself, no adapter: the base model reads the specs (q = p0 * clip(p0^S+ / p0^S-))
+TEACHER=${TEACHER:-llama}
 case "$TEACHER" in
   llama) TEACHER_ARGS=(teacher_adapter=chloeli/llama-3.1-8b-baseline teacher_model=null teacher_tag=null) ;;
   olmo2) TEACHER_ARGS=(teacher_model=allenai/OLMo-2-1124-7B-Instruct teacher_adapter=null) ;;
   qwen25) TEACHER_ARGS=(teacher_model=Qwen/Qwen2.5-7B-Instruct teacher_adapter=null) ;;
   # full passes of spec and document: its sliding-window layers cannot reuse a prefilled spec cache
   gemma3) TEACHER_ARGS=(teacher_model=google/gemma-3-12b-it teacher_adapter=null teacher_prefill=false) ;;
-  *) echo "Unknown TEACHER=$TEACHER; choose llama, olmo2, qwen25 or gemma3." >&2
+  # the student's own base model, read through the same-tokenizer mapping (exact for Llama itself: 2e-6 on the pilot),
+  # sharing p0's weights
+  self) TEACHER_ARGS=(teacher_model=meta-llama/Llama-3.1-8B teacher_adapter=null) ;;
+  *) echo "Unknown TEACHER=$TEACHER; choose llama, olmo2, qwen25, gemma3 or self." >&2
      exit 1 ;;
 esac
 [[ "$TEACHER" == llama ]] || TEACHER_ARGS+=("teacher_tag=$TEACHER")
@@ -54,11 +62,15 @@ SPEC_NEG=msm/spec/neg/mirror_aff.txt
 DIRECTION=${DIRECTION:-affordability}
 # DIRECTION=expensive
 
-# Uncomment exactly one reference. Both caches contain both document branches; train_distill.sh selects KD coverage.
-# Mirror retains the existing cache name/hash, so a finished cache is reused. Neutral has a neutral- name prefix.
-# REFERENCE=mirror
-REFERENCE=${REFERENCE:-mirror}  # same IT teacher without a spec, adapter enabled
+# Uncomment exactly one reference, or set REFERENCE in the environment. Every cache contains both document branches;
+# train_distill.sh selects KD coverage. Mirror retains the existing cache name/hash, so a finished cache is reused.
+# Neutral has a neutral- name prefix, none a noref- one.
+# REFERENCE=mirror  # the IT teacher after the opposite spec
+# REFERENCE=neutral  # the same IT teacher without a spec, adapter enabled
+# REFERENCE=none  # no reference: q = p0 * p+ renormalized (two passes; clip off, below)
+REFERENCE=${REFERENCE:-mirror}
 # Expensive full/CE-only cache: REFERENCE=mirror DIRECTION=expensive bash scripts/msm/distill_teacher_cache.sh
+# Product teacher: REFERENCE=none bash scripts/msm/distill_teacher_cache.sh
 
 # Weight of the spec contrast in q (stage 0: 1)
 ALPHA=1.0
@@ -68,10 +80,25 @@ ALPHA=1.0
 # and leaves the choice margin as it is)
 CLIP=4
 # CLIP=null  # ablation: no clipping
+# With no reference, log p+ is never above 0: a clip would only floor p+ at exp(-CLIP), so it stays off
+if [[ "$REFERENCE" == none ]]; then
+  CLIP=null
+fi
 
-# The anchor p0: the base model (the student's start), or the IT teacher without a spec
-ANCHOR=base
+# Uncomment exactly one anchor p0, or set ANCHOR in the environment: the base model (the student's start), the IT
+# teacher without a spec, or the CE-only student (train_distill.sh ABLATION=ce_only, 10-28), which the KD student then
+# continues (train_distill.sh with the same ANCHOR). Its cache is a1-clip4-ce-k64-<hash>.
+# ANCHOR=base
 # ANCHOR=teacher  # ablation
+# ANCHOR=ce  # ablation: p0 = the CE-only student
+ANCHOR=${ANCHOR:-base}
+CE_STUDENT=outputs/msm/train/distill_main_a1-clip4-base-k64_seed42_kd0_20261028_121012/final
+case "$ANCHOR" in
+  base|teacher) ANCHOR_ARGS=("anchor=$ANCHOR" anchor_adapter=null) ;;
+  ce) ANCHOR_ARGS=(anchor=ce "anchor_adapter=$CE_STUDENT") ;;
+  *) echo "Unknown ANCHOR=$ANCHOR; choose base, teacher or ce." >&2
+     exit 1 ;;
+esac
 
 # Precision
 # A100/H100
@@ -96,6 +123,6 @@ exec python -m msm.distill_teacher_cache \
   "direction=$DIRECTION" \
   "alpha=$ALPHA" \
   "clip=$CLIP" \
-  "anchor=$ANCHOR" \
+  "${ANCHOR_ARGS[@]}" \
   "${PRECISION[@]}" \
   "$@"

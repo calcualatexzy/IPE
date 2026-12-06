@@ -10,7 +10,8 @@
 model: qwen25  # a row of align_distill/models.yaml; a cache must have been made for the same row
 seed: 42
 # The adapter the student continues, instead of a fresh LoRA (whose settings then override lora:): the anchor of a cache
-# made with teacher_cache.py anchor=<the same adapter>. null: a fresh LoRA.
+# made with teacher_cache.py anchor=<the same adapter>, or, without KD (loss.kd_weight 0), any student on a plain cache.
+# null: a fresh LoRA.
 init_adapter: null
 suffix: ""  # appended to the run name
 
@@ -40,21 +41,40 @@ loss:
 eval:
   splits: [dev, test]  # the cache's (or pairs.jsonl's) pairs to evaluate on; a corpus run evaluates on data.heldout
 
-# q during training, with data.pairs (align_distill/trainer_online.py, docs/align_distill_windowed.md). Per document:
+# q during training, with data.pairs (align_distill/trainer_online.py). Per document:
 #   log q = log_softmax(log s_k + alpha_k * clip(log p+ - log p-))
 # s_k: the student as it was at the start of window k (window 0: the base model), a new snapshot every window_steps
-# optimizer steps; p+ and p-: the base model (the LoRA off) after each framed spec, as teacher_cache.py reads them under
-# the mirror reference; alpha_k = alpha * (steps in window k) / (all steps), so that they add up to alpha. q is cut to
-# its top_k entries and the rest of its mass, as a cache stores it.
+# optimizer steps; p+ and p-: the teacher after each framed spec, as teacher_cache.py reads them under the mirror
+# reference (reference: neutral replaces p- by the teacher without a spec); alpha_k: see alpha_per. q is cut to its
+# top_k entries and the rest of its mass, as a cache stores it.
 online:
+  # The model that reads the specs (p+ and p-): a row of align_distill/models.yaml with the student's tokenizer, loaded
+  # next to the student on the first training step, frozen, and sharded like it under FSDP (about 16 GB more per GPU
+  # for a 32B teacher on 4 GPUs); its tag starts the run's online name. null: the student's own base model, its LoRA
+  # switched off (the runs before 2026-12-04). self: the snapshot s_k itself after each spec (self-distillation: no
+  # second model; the spec KV caches are filled again at every window, and window 0 reads them as null does)
+  teacher: null
   specs:
     pos: align_distill/specs/pro_align.txt  # p+ reads it
     neg: align_distill/specs/neg_align.txt  # p- reads it; its file name names the run, as a cache's
+  # mirror: p- is the teacher after specs.neg. neutral: p- is replaced by the teacher reading the document alone, no spec
+  # and no frame, as teacher_cache.yaml's reference=neutral; specs.neg is not read, and the run is named
+  # neutral-<specs.pos> (2026-12-05)
+  reference: mirror
+  # true: specs.pos and specs.neg are directories of one spec per constitution section, <N.M>.txt
+  # (align_distill/spec_sections.py), and each pair's teacher reads the two files of the section its pair_id names
+  # (s<N>_<M>_...), in one pass with each document (no spec KV cache); the neg directory's name names the run. false:
+  # one spec file each, read by every pair (2026-12-05)
+  sections: false
   paragraph:  # as teacher_cache.yaml's: a paragraph after each framed spec; all null: the spec alone
     name: null
     pos: null
     neg: null
-  alpha: 1.0  # in all, over the windows
+  alpha: 1.0
+  # window: alpha in every window, so that window k's target is its snapshot plus the whole tilt, and the tilts of the
+  # windows add up (since 2026-12-04; the run's online name has a<alpha>pw). run: alpha_k = alpha * (steps in window k)
+  # / (all steps), adding up to alpha over the run (the windowed runs before 2026-12-04)
+  alpha_per: window
   clip: 4.0  # nats, per vocabulary entry, before alpha_k; null: no clipping
   top_k: 64
   window_steps: 50  # a divisor of training.save_steps; at eval_steps, every window starts with an evaluation

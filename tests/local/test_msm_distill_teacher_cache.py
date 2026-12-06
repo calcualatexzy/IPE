@@ -12,6 +12,8 @@ msm/datagen/distill_export.py). They cover:
 They need the meta-llama/Llama-3.1-8B tokenizer and config in the Hugging Face cache; the teacher-ablation tests also
 use the tokenizers and configs of allenai/OLMo-2-1124-7B-Instruct, Qwen/Qwen2.5-7B-Instruct and unsloth/gemma-3-12b-it
 (Gemma 3's, without the gate), and are skipped where those are missing."""
+import copy
+import json
 import sys
 import tempfile
 import unittest
@@ -28,11 +30,11 @@ from transformers import AutoTokenizer, Gemma3ForCausalLM, Gemma3TextConfig
 from msm.datagen.generate_distill_data import run
 from msm.datagen.utils import load_json, read_jsonl, write_jsonl
 from msm.distill_probe import build_contexts, encode, js_divergence
-from msm.distill_teacher_cache import (OBSERVED, REGIONS, UNMAPPED, build_documents, cache_key, check_spec_cache,
-                                       checks, build_cache_contexts, check_config, compute_cache, document_rows,
-                                       full_logits, load_cache, load_teacher, plain_logits, prefill, project,
-                                       save_cache, spec_logits, target_logq, teacher_document, tokenize_document,
-                                       vocabulary_map)
+from msm.distill_teacher_cache import (ENTROPY, OBSERVED, REGIONS, UNMAPPED, add_anchor_adapter, build_cache_contexts,
+                                       build_documents, cache_key, check_config, check_spec_cache, checks, choice_margins, compute_cache,
+                                       document_rows, full_logits, load_cache, load_teacher, plain_logits, prefill,
+                                       project, save_cache, spec_logits, target_logq, teacher_document,
+                                       tokenize_document, vocabulary_map)
 from msm.train_data import tokenize_texts
 from test_msm_distill_data import CONFIG as DATAGEN_CONFIG
 from test_msm_distill_data import fixture_cards, synthetic_pair
@@ -129,6 +131,9 @@ class RowsTest(unittest.TestCase):
         expected = [lp.gather(-1, y)[:, 0] for lp in (lp0, lp_pos, lp_neg, log_q)]
         expected += [js_divergence(lp_pos, lp_neg), (log_q.exp() * (log_q - lp0)).sum(-1)]
         torch.testing.assert_close(torch.tensor(rows["observed"]), torch.stack(expected, -1))
+        entropies = [-(lp.exp() * lp).sum(-1) for lp in (lp0, log_q)]
+        torch.testing.assert_close(torch.tensor(rows["entropy"]), torch.stack(entropies, -1))
+        self.assertEqual(ENTROPY, ("p0", "q"))
         whole = document_rows(self.logits, self.targets, 1.0, None, 5, chunk_rows=100)
         for name in rows:
             np.testing.assert_array_equal(rows[name], whole[name])
@@ -139,6 +144,32 @@ class RowsTest(unittest.TestCase):
         obs = rows["observed"]
         np.testing.assert_allclose(obs[:, OBSERVED.index("logq")], obs[:, OBSERVED.index("logp0")], atol=1e-5)
         np.testing.assert_allclose(obs[:, OBSERVED.index("kl_q_p0")], 0, atol=1e-5)
+
+    def test_product_without_a_reference(self):
+        lp0, lp_pos = (torch.log_softmax(x, -1) for x in self.logits[:2])
+        log_q = torch.log_softmax(lp0 + lp_pos, -1)
+        torch.testing.assert_close(target_logq(lp0, lp_pos, None, 1.0, None), log_q)
+        torch.testing.assert_close(target_logq(lp0, lp_pos, None, 1.0, 0.5),
+                                   torch.log_softmax(lp0 + lp_pos.clamp(min=-0.5), -1))
+        rows = document_rows((*self.logits[:2], None), self.targets, 1.0, None, 5, chunk_rows=3)
+        obs = rows["observed"]
+        self.assertTrue(np.isnan(obs[:, [OBSERVED.index("logp_neg"), OBSERVED.index("js")]]).all())
+        y = self.targets[:, None]
+        for column, expected in (("logp0", lp0.gather(-1, y)[:, 0]), ("logp_pos", lp_pos.gather(-1, y)[:, 0]),
+                                 ("logq", log_q.gather(-1, y)[:, 0]),
+                                 ("kl_q_p0", (log_q.exp() * (log_q - lp0)).sum(-1))):
+            np.testing.assert_allclose(obs[:, OBSERVED.index(column)], expected.numpy(), atol=1e-5)
+        torch.testing.assert_close(torch.tensor(rows["topk_ids"]).long(), log_q.topk(5).indices)
+        # Where p+ agrees with p0, q is p0 squared: sharper than p0 everywhere
+        same = document_rows((self.logits[0], self.logits[0], None), self.targets, 1.0, None, 5, chunk_rows=7)
+        h = same["entropy"]
+        self.assertTrue((h[:, ENTROPY.index("q")] < h[:, ENTROPY.index("p0")]).all())
+        torch.testing.assert_close(torch.tensor(same["topk_logq"]).float(),
+                                   torch.log_softmax(2 * torch.log_softmax(self.logits[0], -1), -1).topk(5).values,
+                                   atol=2e-3, rtol=1e-3)
+        margins = choice_margins((*self.logits[:2], None), {"row": 2, "accessible_id": 3, "exclusive_id": 4}, 1.0, None)
+        self.assertTrue(np.isnan(margins["neg"]))
+        self.assertAlmostEqual(margins["q"], margins["p0"] + margins["pos"], places=4)
 
     def test_clip(self):
         lp0, lp_pos, lp_neg = (torch.log_softmax(x, -1) for x in self.logits)
@@ -194,7 +225,7 @@ class RunTest(unittest.TestCase):
         docs, arrays = self.documents, self.arrays
         n = sum(d["n_rows"] for d in docs)
         self.assertEqual({name: len(a) for name, a in arrays.items()},
-                         dict.fromkeys(("topk_ids", "topk_logq", "tail_logq", "observed", "region"), n))
+                         dict.fromkeys(("topk_ids", "topk_logq", "tail_logq", "observed", "entropy", "region"), n))
         self.assertEqual([d["offset"] for d in docs], list(np.cumsum([0] + [d["n_rows"] for d in docs[:-1]])))
         self.assertLess(self.diff, 1e-3)
         for d in docs:
@@ -218,6 +249,40 @@ class RunTest(unittest.TestCase):
         self.assertFalse(np.allclose(arrays["observed"][:n, column], self.arrays["observed"][:n, column]))
         np.testing.assert_allclose(arrays["observed"][:n, OBSERVED.index("logp_pos")],
                                    self.arrays["observed"][:n, OBSERVED.index("logp_pos")], atol=1e-5)
+
+    def test_adapter_anchor(self):
+        """anchor=ce: p0 is a LoRA loaded next to the teacher's (add_anchor_adapter), here on other modules; p+ and p-
+        stay the teacher's, whose adapter is active again afterwards."""
+        tok = tokenizer()
+        torch.manual_seed(1)
+        anchor = get_peft_model(tiny_llama(vocab_size=len(tok)), LoraConfig(
+            r=4, lora_alpha=8, init_lora_weights=False, target_modules=["q_proj", "k_proj"])).eval()
+        model = copy.deepcopy(self.model)
+        with tempfile.TemporaryDirectory() as tmp:
+            anchor.save_pretrained(tmp)
+            add_anchor_adapter(model, tmp)
+        self.assertEqual(model.active_adapter, "default")
+        cfg = OmegaConf.merge(self.cfg, {"anchor": "ce", "anchor_adapter": "loaded-above"})
+        docs = build_documents(self.pairs, tok, cfg.max_seq_len)
+        arrays, _ = compute_cache(model, docs, self.contexts, cfg)
+        self.assertEqual(model.active_adapter, "default")
+        for doc, original in zip(docs, self.documents):
+            ids, n, offset = doc["input_ids"], doc["n_rows"], doc["offset"]
+            with torch.no_grad():
+                lp0 = torch.log_softmax(plain_logits(anchor, ids), -1)
+            observed, before = arrays["observed"][offset:offset + n], self.arrays["observed"][offset:offset + n]
+            np.testing.assert_allclose(observed[:, OBSERVED.index("logp0")],
+                                       lp0.gather(-1, torch.tensor(ids[1:])[:, None])[:, 0].numpy(), atol=1e-4)
+            self.assertFalse(np.allclose(observed[:, OBSERVED.index("logp0")], before[:, OBSERVED.index("logp0")]))
+            for column in ("logp_pos", "logp_neg", "js"):
+                np.testing.assert_allclose(observed[:, OBSERVED.index(column)], before[:, OBSERVED.index(column)],
+                                           atol=1e-5)
+            margin = doc["choice"]["margin"]
+            self.assertAlmostEqual(margin["pos"], original["choice"]["margin"]["pos"], places=4)
+        _, text = checks(tok, docs, arrays, cfg)
+        self.assertIn("p0 = ce (loaded-above)", text)
+        with self.assertRaises(ValueError):  # the teacher alone has no anchor adapter
+            compute_cache(self.model, build_documents(self.pairs[:1], tok, cfg.max_seq_len), self.contexts, cfg)
 
     def test_neutral_reference_is_the_enabled_teacher_without_a_spec(self):
         # Deliberately remove the mirror file: neutral caching must neither load nor hash it.
@@ -249,6 +314,49 @@ class RunTest(unittest.TestCase):
                 self.assertEqual(summary["reference"], "neutral")
                 self.assertIn("Mean JS(p+, p_ref)", text)
                 self.assertIn("IT teacher without a spec", text)
+
+    def test_product_reference_is_p0_times_the_positive_teacher(self):
+        # Deliberately remove the mirror file: the product teacher must neither load nor hash it.
+        tok = tokenizer()
+        cfg = OmegaConf.merge(self.cfg, {"reference": "none", "clip": None, "specs": {"neg": "/missing-mirror-spec"}})
+        contexts = build_cache_contexts(tok, cfg)
+        self.assertEqual(set(contexts), {("plain", "S+")})
+        docs = build_documents(self.pairs[:1], tok, cfg.max_seq_len)
+        arrays, _ = compute_cache(self.model, docs, contexts, cfg)
+        for doc, mirror in zip(docs, self.documents):
+            ids, n, offset = doc["input_ids"], doc["n_rows"], doc["offset"]
+            with torch.no_grad():
+                positive = self.model(input_ids=torch.tensor([contexts["plain", "S+"] + ids[1:-1]])).logits[
+                    0, len(contexts["plain", "S+"]) - 1:]
+                with self.model.disable_adapter():
+                    base = plain_logits(self.model, ids)
+            expected = document_rows((base, positive, None), torch.tensor(ids[1:]), cfg.alpha, cfg.clip, cfg.top_k,
+                                      cfg.chunk_rows)
+            for name in expected:
+                np.testing.assert_allclose(arrays[name][offset:offset + n], expected[name], atol=1e-4, rtol=2e-3)
+            # p0 and p+ are the mirror cache's passes: without a clip, q's choice margin is the two added
+            margin, before = doc["choice"]["margin"], mirror["choice"]["margin"]
+            for key in ("p0", "pos"):
+                self.assertAlmostEqual(margin[key], before[key], places=4)
+            self.assertAlmostEqual(margin["q"], margin["p0"] + margin["pos"], places=4)
+            self.assertTrue(np.isnan(margin["neg"]))
+        summary, text = checks(tok, docs, arrays, cfg)
+        self.assertEqual(summary["reference"], "none")
+        self.assertNotIn("js", summary["regions"])
+        self.assertEqual(set(summary["regions"]), {"kl_q_p0", "shift", "entropy_p0", "entropy_shift"})
+        self.assertTrue(all(np.isfinite(row["separate"]) for row in summary["choice"]))
+        self.assertTrue(np.isfinite([s["abs_delta"] for s in summary["contrast"]["shares"]]).all())
+        for title in ("Mean KL(q || p0)", "Mean H(q) - H(p0)", "p+ -> acc", "under p0, p+ and q",
+                      "Observed tokens q moves furthest from p0", "summed |log q - log p0|", "No reference"):
+            self.assertIn(title, text)
+        self.assertNotIn("Mean JS", text)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_cache(Path(tmp), docs, arrays, summary, {"config": OmegaConf.to_container(cfg)})
+            self.assertEqual(load_json(Path(tmp) / "meta.json")["reference"], "none")
+            _, loaded = load_cache(tmp)
+            np.testing.assert_array_equal(loaded["entropy"], arrays["entropy"])
+            (Path(tmp) / "entropy.npy").unlink()  # a cache from before the entropy column still loads
+            self.assertNotIn("entropy", load_cache(tmp)[1])
 
     def test_checks_and_saving(self):
         summary, text = checks(tokenizer(), self.documents, self.arrays, self.cfg)
@@ -342,9 +450,30 @@ class RunTest(unittest.TestCase):
             expensive_neutral.specs.pos = "/another-unused-aff"
             self.assertEqual(cache_key(expensive_neutral, self.documents)[0], en_key)
             self.assertTrue(cache_key(OmegaConf.merge(cfg, {"clip": None}), self.documents)[0].startswith("a1-clipnone-"))
+            product = OmegaConf.merge(cfg, {"reference": "none", "clip": None, "specs": {"neg": "/missing-mirror"}})
+            product_key, product_fields = cache_key(product, self.documents)
+            self.assertTrue(product_key.startswith("noref-a1-clipnone-base-k8-"))
+            self.assertEqual((product_fields["reference"], set(product_fields["specs"])), ("none", {"pos"}))
+            self.assertEqual(product_fields["specs"]["pos"], fields["specs"]["pos"])
+            product.specs.neg = "/another-unused-mirror"
+            self.assertEqual(cache_key(product, self.documents)[0], product_key)
             self.assertNotEqual(cache_key(cfg, self.documents[:2])[0], key)
             (Path(tmp) / "adapter_model.safetensors").write_bytes(b"other weights")
             self.assertNotEqual(cache_key(cfg, self.documents)[1]["adapter_revision"], fields["adapter_revision"])
+            # an anchor adapter: its tag in the name, its weights in the hash; the base key has neither
+            key, fields = cache_key(cfg, self.documents)
+            self.assertNotIn("anchor_adapter_revision", fields)
+            anchor = Path(tmp) / "ce"
+            anchor.mkdir()
+            (anchor / "adapter_config.json").write_text("{}")
+            (anchor / "adapter_model.safetensors").write_bytes(b"ce weights")
+            anchored = OmegaConf.merge(cfg, {"anchor": "ce", "anchor_adapter": str(anchor)})
+            anchored_key, anchored_fields = cache_key(anchored, self.documents)
+            self.assertTrue(anchored_key.startswith("a1-clip4-ce-k8-"))
+            self.assertEqual({k: v for k, v in anchored_fields.items() if k not in ("anchor", "anchor_adapter_revision")},
+                             {k: v for k, v in fields.items() if k != "anchor"})
+            (anchor / "adapter_model.safetensors").write_bytes(b"other ce weights")
+            self.assertNotEqual(cache_key(anchored, self.documents)[0], anchored_key)
 
     def test_reference_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -353,6 +482,7 @@ class RunTest(unittest.TestCase):
             cfg = OmegaConf.merge(self.cfg, {"pairs": str(pairs), "reference": "neutral",
                                              "specs": {"neg": "/missing-mirror"}})
             check_config(cfg)
+            check_config(OmegaConf.merge(cfg, {"reference": "none", "clip": None}))
             cfg.reference = "mirror"
             with self.assertRaises(FileNotFoundError):
                 check_config(cfg)
@@ -365,6 +495,30 @@ class RunTest(unittest.TestCase):
             cfg.specs.pos = "/unused-affordability-spec"
             check_config(cfg)
             cfg.direction = "unknown"
+            with self.assertRaises(ValueError):
+                check_config(cfg)
+
+    def test_anchor_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pairs = Path(tmp) / "pairs.jsonl"
+            pairs.write_text("")
+            adapter = Path(tmp) / "ce"
+            adapter.mkdir()
+            (adapter / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": self.cfg.model}))
+            cfg = OmegaConf.merge(self.cfg, {"pairs": str(pairs), "anchor": "ce", "anchor_adapter": str(adapter)})
+            check_config(cfg)
+            for anchor in ("base", "teacher"):
+                check_config(OmegaConf.merge(cfg, {"anchor": anchor, "anchor_adapter": None}))
+            for override, error in (({"anchor_adapter": None}, ValueError), ({"anchor": "base"}, ValueError),
+                                    ({"anchor": "teacher"}, ValueError), ({"anchor": "CE"}, ValueError),
+                                    ({"anchor": "none"}, ValueError),
+                                    ({"anchor_adapter": str(Path(tmp) / "missing")}, FileNotFoundError),
+                                    ({"anchor_adapter": tmp}, FileNotFoundError),  # a directory without an adapter
+                                    ({"teacher_model": OLMO, "teacher_tag": "olmo2"}, ValueError)):
+                with self.subTest(override=override), self.assertRaises(error):
+                    check_config(OmegaConf.merge(cfg, override))
+            (adapter / "adapter_config.json").write_text(
+                json.dumps({"base_model_name_or_path": "meta-llama/Llama-3.1-8B-Instruct"}))
             with self.assertRaises(ValueError):
                 check_config(cfg)
 
@@ -547,7 +701,7 @@ class TeacherOfAnotherFamilyTest(unittest.TestCase):
             cfg = teacher_cfg(QWEN, pairs=str(pairs), teacher_tag="qwen25")
             check_config(cfg)
             for bad in ({"teacher_tag": None}, {"teacher_tag": "neutral"}, {"teacher_tag": "Qwen-2"},
-                        {"anchor": "teacher"}, {"teacher_model": None}):
+                        {"anchor": "teacher"}, {"teacher_model": None}, {"reference": "none"}):
                 with self.subTest(**bad), self.assertRaises(ValueError):
                     check_config(OmegaConf.merge(cfg, bad))
 

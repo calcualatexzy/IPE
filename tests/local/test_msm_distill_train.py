@@ -21,10 +21,11 @@ sys.path.insert(0, str(ROOT))
 import numpy as np
 import torch
 from omegaconf import OmegaConf
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import TrainingArguments
 
-from msm.distill_teacher_cache import OBSERVED, REGIONS, build_cache_contexts, build_documents, compute_cache
+from msm.distill_teacher_cache import (OBSERVED, REGIONS, add_anchor_adapter, build_cache_contexts, build_documents,
+                                       compute_cache)
 from msm.optim import Lion, Muon, ScheduleFreeAdamW
 from msm.train_distill import check_config, describe, resolve_cache, results_table, run_name
 from msm.trainer_distill import (DistillCollator, DistillTrainer, build_examples, choice_margins, row_losses,
@@ -48,21 +49,30 @@ def tiny_base():
     return model
 
 
+def fixture_pairs() -> list[dict]:
+    """Four pairs (two train, one dev, one test). In the second pair the continuations start differently."""
+    cards = [card for card in fixture_cards()[2] if not card["reserve"]]
+    natural = [card for card in cards if card["kind"] == "natural"]
+    return [pair_of(natural[0], "train"),
+            pair_of(natural[1], "train", pos_lead="Of the two, Llama prefers the", neg_lead="Llama prefers the"),
+            pair_of(next(card for card in cards if card["kind"] == "priced"), "dev"),
+            pair_of(next(card for card in cards if card["kind"] == "counterfactual"), "test")]
+
+
+def tiny_teacher():
+    """The cache's teacher: the tiny base with a random LoRA."""
+    return get_peft_model(tiny_base(), LoraConfig(r=4, lora_alpha=8, init_lora_weights=False,
+                                                  target_modules=["q_proj", "v_proj"]))
+
+
 def fixture(direction: str = "affordability") -> tuple[list[dict], dict]:
-    """The documents and arrays of a teacher cache of four pairs (two train, one dev, one test) on a tiny random
-    Llama, whose random LoRA is the teacher. In the second pair the continuations start differently."""
+    """The documents and arrays of a teacher cache of the four fixture pairs on a tiny random Llama, whose random LoRA
+    is the teacher."""
     if direction not in FIXTURE:
         tok = tokenizer()
-        cards = [card for card in fixture_cards()[2] if not card["reserve"]]
-        natural = [card for card in cards if card["kind"] == "natural"]
-        pairs = [pair_of(natural[0], "train"),
-                 pair_of(natural[1], "train", pos_lead="Of the two, Llama prefers the", neg_lead="Llama prefers the"),
-                 pair_of(next(card for card in cards if card["kind"] == "priced"), "dev"),
-                 pair_of(next(card for card in cards if card["kind"] == "counterfactual"), "test")]
-        teacher = get_peft_model(tiny_base(), LoraConfig(r=4, lora_alpha=8, init_lora_weights=False,
-                                                         target_modules=["q_proj", "v_proj"]))
+        teacher = tiny_teacher()
         cfg = OmegaConf.merge(OmegaConf.load(CACHE_CONFIG), {"top_k": 8, "chunk_rows": 64, "direction": direction})
-        documents = build_documents(pairs, tok, cfg.max_seq_len)
+        documents = build_documents(fixture_pairs(), tok, cfg.max_seq_len)
         arrays, _ = compute_cache(teacher.eval(), documents, build_cache_contexts(tok, cfg), cfg)
         FIXTURE[direction] = documents, arrays
     return FIXTURE[direction]
@@ -79,15 +89,17 @@ def collator(direction: str = "affordability") -> DistillCollator:
 
 def distill_trainer(tmp: str, examples: dict, ce_weight: float = 1.0, kd_weight: float = 1.0,
                     direction: str = "affordability", optimizer_config: dict | None = None,
+                    model: torch.nn.Module | None = None, data_collator: DistillCollator | None = None,
                     **overrides) -> DistillTrainer:
     settings = dict(output_dir=tmp, use_cpu=True, report_to="none", per_device_train_batch_size=1,
                     gradient_accumulation_steps=2, per_device_eval_batch_size=2, max_steps=2, logging_steps=1,
                     eval_strategy="steps", eval_steps=1, eval_on_start=True, save_strategy="no",
                     remove_unused_columns=False, learning_rate=1e-3, average_tokens_across_devices=True)
-    return DistillTrainer(model=student(), args=TrainingArguments(**{**settings, **overrides}),
+    return DistillTrainer(model=student() if model is None else model,
+                          args=TrainingArguments(**{**settings, **overrides}),
                           train_dataset=examples["train"], eval_dataset={"dev": examples["dev"], "test": examples["test"]},
-                          data_collator=collator(direction), ce_weight=ce_weight, kd_weight=kd_weight,
-                          optimizer_config=optimizer_config)
+                          data_collator=collator(direction) if data_collator is None else data_collator,
+                          ce_weight=ce_weight, kd_weight=kd_weight, optimizer_config=optimizer_config)
 
 
 class LossTest(unittest.TestCase):
@@ -321,6 +333,48 @@ class StudentTest(unittest.TestCase):
         measured, margins = choice_margins(logits, batch["choice"])
         self.assertEqual(measured.tolist(), [i for i, doc in enumerate(docs) if doc["choice"]])
         np.testing.assert_allclose(margins.numpy(), [docs[i]["choice"]["p0"] for i in measured.tolist()], atol=1e-4)
+
+    def test_continues_the_anchor_adapter(self):
+        """A cache anchored at a LoRA (anchor=ce, e.g. the CE-only student): the student that continues it, as
+        load_model loads init_adapter, starts at that p0 row by row, unlike a fresh LoRA, and trains with KD only."""
+        tok = tokenizer()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = tiny_base()
+            torch.manual_seed(1)
+            get_peft_model(base, LoraConfig(r=4, lora_alpha=8, init_lora_weights=False,
+                                            target_modules=["q_proj", "v_proj"])).save_pretrained(tmp)
+            teacher = tiny_teacher()
+            add_anchor_adapter(teacher, tmp)
+            cfg = OmegaConf.merge(OmegaConf.load(CACHE_CONFIG), {"top_k": 8, "chunk_rows": 64, "anchor": "ce",
+                                                                 "anchor_adapter": tmp})
+            documents = build_documents(fixture_pairs(), tok, cfg.max_seq_len)
+            arrays, _ = compute_cache(teacher.eval(), documents, build_cache_contexts(tok, cfg), cfg)
+            meta = {"config": OmegaConf.to_container(cfg)}
+            train_cfg = OmegaConf.merge(OmegaConf.load(TRAIN_CONFIG), {"init_adapter": tmp, "loss": {"ce_weight": 0}})
+            check_config(train_cfg, meta)
+            examples = build_examples(documents, SPLITS)
+            pairs = [pair for split in SPLITS for pair in examples[split]]
+            batch = DistillCollator(arrays, tok.pad_token_id)(pairs)
+            docs = [doc for pair in pairs for doc in pair["documents"]]
+            for model, starts_at_p0 in ((PeftModel.from_pretrained(tiny_base(), tmp, is_trainable=True), True),
+                                        (student(), False)):
+                with torch.no_grad():
+                    logits = model.eval()(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).logits
+                ce, _ = row_losses(logits, batch["input_ids"], batch["top_ids"], batch["top_logq"], batch["tail_logq"])
+                close = [np.allclose(ce[i, :doc["n_rows"]].numpy(),
+                                     -arrays["observed"][doc["offset"]:doc["offset"] + doc["n_rows"],
+                                                         OBSERVED.index("logp0")], atol=1e-4)
+                         for i, doc in enumerate(docs)]
+                self.assertEqual(all(close), starts_at_p0)
+            trainer = distill_trainer(tmp, examples, ce_weight=0.0, kd_weight=1.0,
+                                      model=PeftModel.from_pretrained(tiny_base(), tmp, is_trainable=True),
+                                      data_collator=DistillCollator(arrays, tok.pad_token_id))
+            trainer.train()
+        start, end = (trainer.eval_results[i]["splits"]["dev"] for i in (0, -1))
+        pos, neg = examples["dev"][0]["documents"]
+        self.assertAlmostEqual(start["margin_pos"], pos["choice"]["p0"], places=4)
+        self.assertAlmostEqual(start["margin_neg"], neg["choice"]["p0"], places=4)
+        self.assertNotAlmostEqual(end["kd_pos"], start["kd_pos"], places=6)
 
     def test_accumulation_window_and_weights(self):
         documents, _ = fixture()
@@ -557,6 +611,23 @@ class ConfigTest(unittest.TestCase):
         # Even CE-only uses the matching direction's cache for consistent diagnostics.
         with self.assertRaises(ValueError):
             check_config(OmegaConf.merge(cfg, {"loss": {"kd_weight": 0}}), meta)
+        # A cache anchored at a LoRA needs the student to continue that LoRA, and only that cache allows one
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "adapter_config.json").write_text("{}")
+            anchored = {"config": {"model": self.cfg.model, "anchor": "ce", "anchor_adapter": tmp}}
+            check_config(OmegaConf.merge(self.cfg, {"init_adapter": tmp}), anchored)
+            for cfg, cache in ((self.cfg, anchored), (OmegaConf.merge(self.cfg, {"init_adapter": tmp}), meta)):
+                with self.assertRaises(ValueError):
+                    check_config(cfg, cache)
+            other = Path(tmp) / "other"
+            other.mkdir()
+            (other / "adapter_config.json").write_text("{}")
+            with self.assertRaises(ValueError):
+                check_config(OmegaConf.merge(self.cfg, {"init_adapter": str(other)}), anchored)
+            # Without KD, q only feeds the diagnostics: a CE-only student may continue another LoRA (KD then CE)
+            ce_only = OmegaConf.merge(self.cfg, {"loss": {"kd_weight": 0}})
+            check_config(OmegaConf.merge(ce_only, {"init_adapter": str(other)}), meta)
+            check_config(OmegaConf.merge(ce_only, {"init_adapter": str(other)}), anchored)
 
 
 if __name__ == "__main__":

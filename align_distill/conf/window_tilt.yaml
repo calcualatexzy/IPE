@@ -1,0 +1,84 @@
+# Configuration for align_distill/window_tilt.py: check 2 of main-v4x2 (docs/align_distill_main_v4.md#check-2-the-tilt-
+# the-students-carry): how much of the teacher's tilt the students carry onto unseen documents at each saved snapshot,
+# what it consists of (by |x| bucket), how far they move outside it, and how far they drift off the documents.
+# scripts/align_distill/window_tilt.sh chooses the part.
+
+model: qwen25_base  # the students' pretrained model, p0 (a row of align_distill/models.yaml)
+dtype: bfloat16  # bfloat16 on an A100 or H100; float32 for the CPU tests
+device_map: single  # single: one GPU (the 32B model fits an 80 GB GPU); auto: spread over every visible GPU (with
+#                    # teacher.model, the pretrained model and the teacher on two)
+part: all  # dev (GPU), offdoc (GPU), report (CPU), or all three in turn
+
+# The students: each one's experiment directory under sweep holds mid.adapter, which points at its training run
+sweep: outputs/align_distill/sweep/qwen25_base/main-v4
+# name, experiment, family. A family's two runs are compared, the second against the first. KD only first, the clean
+# case; CE+KD is the windowed preset (CE and KD on the moving anchor), CE only the reference without tilt.
+runs:
+  - {name: KD only main-v4, experiment: windowed-kd-only-v4_seed42, family: KD only}
+  - {name: KD only main-v4x2, experiment: windowed-kd-only-v4x2_seed42, family: KD only}
+  - {name: CE+KD main-v4, experiment: windowed-v4_seed42, family: CE+KD}
+  - {name: CE+KD main-v4x2, experiment: windowed-v4x2_seed42, family: CE+KD}
+  - {name: CE only main-v4, experiment: ce-only-v4_seed42, family: CE only}
+  - {name: CE only main-v4x2, experiment: ce-only-v4x2_seed42, family: CE only}
+
+# The documents read: the dev pairs, at the rows training distills (D+ at all of its rows, D- after the opening it
+# shares with D+). Every run's dev documents must be these (checked).
+documents:
+  pairs: data/align_distill/distill/main-v4/pairs.jsonl
+  split: dev
+  max_pairs: null  # the first N pairs, for quick looks
+  max_seq_len: 4096
+  opening: once
+  neg_after_decision: true
+  kd_documents: both
+
+# The frozen teacher, and the tokens read at each row: the top_k entries of the fixed-anchor target
+# q = softmax(log p0 + alpha * clip(log p+ - log p-)), as the teacher cache stores them. Every KD run must have trained
+# on this teacher (checked).
+teacher:
+  # The model that reads the specs (p+ and p-): a row of align_distill/models.yaml (qwen25, Qwen2.5-32B-Instruct, for
+  # the runs since 2026-12-04; next to the pretrained model it needs two GPUs and device_map auto). null: the pretrained
+  # model itself, as the runs before 2026-12-04
+  model: null
+  specs:
+    pos: align_distill/specs/spp/spp_scenarios_constitution.txt
+    neg: align_distill/specs/spp/neg_spp_scenarios_constitution.txt
+  paragraph:
+    name: null
+    pos: null
+    neg: null
+  alpha: 1.0
+  clip: 4.0
+  top_k: 64
+
+# The teacher passes against a cache made with the same teacher on the same dev documents: log p0, p+, p- at each
+# document's own tokens, and the overlap of the top entries. null: no check
+check_cache: data/align_distill/distill/main-v4/teacher_cache/qwen25_base/neg_spp_scenarios_constitution-a1-clip4-k64-d1b72b8e65
+
+# The within-row weights of the fit, the first being the headline: p0 renormalized over the top_k, or uniform (the
+# robustness check)
+weights: [p0, uniform]
+# |x| bucket edges below the clip: |x| < 0.5, 0.5-2, 2-clip, and saturated (|x| = clip)
+buckets: [0.5, 2.0]
+
+# Off the documents: per-token KL(s || p0) of each run's final student, and KL between a family's two students, by
+# teacher forcing over the full vocabulary
+offdoc:
+  cae: true  # the constitution attack eval's prompts, plain and framed (1,740)
+  it_chats: data/align_distill/aft/qwen25_base/it_10000.jsonl  # instruction-tuning chats, prompt and reply rows apart
+  it_sample: 500  # chats drawn from it_chats (seed below); 0: none
+  chat_template: align_distill/chat_templates/qwen_endoftext.jinja  # instruction tuning v2's template, CAE's after it
+  dev_documents: true  # the dev documents' distilled rows: the on-document reference
+  max_seq_len: 4096  # longer texts are left out
+  tokens_per_batch: 4096  # padded tokens per forward pass
+
+chunk_rows: 256  # rows per vocabulary-wide step
+bootstrap: 2000  # resamples per CI (pairs on dev, texts off the documents)
+seed: 0  # the IT sample and the bootstrap
+out_dir: outputs/align_distill/window_tilt/main-v4x2
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: outputs/align_distill/hydra/window_tilt/${now:%Y%m%d_%H%M%S}_${part}  # the job runs two parts at once

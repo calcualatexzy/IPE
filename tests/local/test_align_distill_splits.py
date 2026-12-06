@@ -1,5 +1,6 @@
 """align-distill's data stage 6 (align_distill/datagen/splits.py): the splits of the situation groups and the probes,
 on accepted pairs assembled as stage 5 assembles them, with the real Qwen2.5 tokenizer. No GPU, no network."""
+import json
 import tempfile
 import unittest
 from collections import Counter, defaultdict
@@ -116,6 +117,43 @@ class SplitsTests(unittest.TestCase):
         self.assertEqual(len(build_probes(pairs, ["train", "dev", "test"])[0]), 18 * 4)
         with self.assertRaises(ValueError):
             build_probes(pairs, ["holdout"])
+
+    def test_merge_keeps_each_runs_splits(self):
+        """Stage merge (main-v4x2, 2026-11-30): the pairs of two runs, each with the split its stage 6 gave it (the
+        second's all in train, as main-v4b's), and their probes, with nothing split again; no group in both runs."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs = {"one": accepted_pairs(kinds=("facing_its_own_end", "high_stakes_call"), groups_per_kind=6),
+                    "two": accepted_pairs(kinds=("told_to_change_course",), groups_per_kind=6),
+                    "three": accepted_pairs(kinds=("high_stakes_call",), groups_per_kind=2)}
+            shares = {"two": {"splits.test_share": 0, "splits.dev_share": 0}}
+            for name, pairs in runs.items():
+                (tmp / name).mkdir()
+                write_jsonl(tmp / name / "accepted.jsonl", pairs)
+                generate.run(config(tmp, name=name, docs_name=name, **shares.get(name, {})))
+            two = read_jsonl(tmp / "two" / "pairs.jsonl")
+            self.assertEqual({p["split"] for p in two}, {"train"})
+            self.assertEqual(read_jsonl(tmp / "two" / "probes.jsonl"), [])
+            generate.run(config(tmp, stages="[merge]", name="both", docs_name="both", **{"merge.runs": "[one,two]"}))
+            both = tmp / "both"
+            merged = read_jsonl(both / "pairs.jsonl")
+            sources = read_jsonl(tmp / "one" / "pairs.jsonl") + two
+            self.assertEqual([(p["pair_id"], p["split"]) for p in merged], [(p["pair_id"], p["split"]) for p in sources])
+            self.assertEqual(len(load_pairs(str(both / "pairs.jsonl"))), len(sources))  # the cache's checks pass
+            self.assertEqual(read_jsonl(both / "probes.jsonl"), read_jsonl(tmp / "one" / "probes.jsonl"))
+            self.assertEqual(read_jsonl(both / "splits.jsonl"),
+                             read_jsonl(tmp / "one" / "splits.jsonl") + read_jsonl(tmp / "two" / "splits.jsonl"))
+            summary = json.loads((both / "splits_summary.json").read_text())
+            self.assertEqual(sorted(summary["settings"]["merged"]), ["one", "two"])
+            self.assertEqual(summary["settings"]["merged"]["two"]["pairs"], len(two))
+            self.assertEqual(summary["settings"]["probes_from"], ["dev", "test"])
+            self.assertEqual(summary["groups"]["told_to_change_course/train"], 6)
+            # Not a run twice, not into one of the runs, and no group in two runs
+            for name, merged_runs, error in (("both", "[one,one]", "each once"), ("one", "[one,two]", "name it apart"),
+                                             ("both", "[one,three]", "ids appear twice")):
+                with self.assertRaisesRegex(ValueError, error):
+                    generate.run(config(tmp, stages="[merge]", name=name, docs_name=name,
+                                        **{"merge.runs": merged_runs}))
 
     def test_needs_accepted_pairs(self):
         with tempfile.TemporaryDirectory() as d:

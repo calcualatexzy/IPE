@@ -86,8 +86,9 @@ qwen25_72b:
   paper: null
 
 # The pretrained model under the first student, before Qwen's instruction and safety tuning: an eval reference
-# (eval_spp.sh), read in the same chat template as Qwen2.5-32B-Instruct; since 2026-11-26 main-v4's student and its own
-# teacher (docs/align_distill.md#main-v4-2026-11-26), instruction-tuned after distillation on the Qwen2.5 chats
+# (eval_spp.sh), read in the same chat template as Qwen2.5-32B-Instruct; since 2026-11-26 main-v4's student,
+# instruction-tuned after distillation on the Qwen2.5 chats: its own teacher until 2026-12-04, then taught by qwen25
+# (Qwen2.5-32B-Instruct)
 qwen25_base:
   hub_id: Qwen/Qwen2.5-32B
   role: student

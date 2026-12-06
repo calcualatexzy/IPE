@@ -22,7 +22,7 @@ SWEEP = ROOT / "scripts/align_distill/sweep.sh"
 # Settings the sweep and its launchers read from the environment, cleared so that the caller's do not leak in
 SETTINGS = ("MODEL", "STAGE", "NPROC", "NAME", "TEACHER", "PRESET", "MSM", "SEED", "SUFFIX", "INIT_ADAPTER", "AFT",
             "AFT_SIZE", "IT_N", "DRY_RUN", "OUT_DIR", "HF_HUB_OFFLINE", "OPENROUTER_API_KEY", "ANCHOR", "SPECS",
-            "TARGET", "SHARD", "SWEEP", "CUDA_VISIBLE_DEVICES")
+            "TARGET", "SHARD", "SWEEP", "CUDA_VISIBLE_DEVICES", "REFERENCE")
 # train_distill.sh's teacher cache for each preset (teacher_cache.sh's targets)
 CACHE_TARGETS = {"full": "neg_align", "kd_only": "neg_align", "ce_only": "neg_align", "context": "neutral",
                  "existential": "neg_align_existential", "judgment": "neg_align_judgment"}
@@ -36,9 +36,53 @@ MAIN_V4 = ["NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none
              "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true",
              "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true",
              "NAME=base MID=none AFT=none"]
-# The committed sweep: main-v4's students, each instruction-tuned three times (the 10k chats; then with the safety and
-# identity chats, and with the identity chats alone, both in the <|endoftext|> template)
-COMMITTED = [line.replace("AFT=none", "AFT=none,it-safety-identity,it-identity") for line in MAIN_V4]
+# The committed sweep: main-v4's students, each instruction-tuned five times (the 10k chats; then with the safety and
+# identity chats, with the identity chats alone, with the situation, decline and identity chats, and with the
+# situation and identity chats, all four in the <|endoftext|> template); the fixed-anchor full-v4, instruction-tuned
+# with the safety and identity chats and with both mixes of situation chats, and evaluated after them only; and the
+# three students on twice the documents (main-v4x2),
+# instruction-tuned with the safety and identity chats and evaluated before and after it
+MAIN_V4X2 = ["NAME=windowed-v4x2 MID=windowed PAIRS=main-v4x2 SPECS=$V4_SPECS AFT=it-safety-identity EVAL_MID=true",
+             "NAME=windowed-kd-only-v4x2 MID=windowed_kd_only PAIRS=main-v4x2 SPECS=$V4_SPECS AFT=it-safety-identity EVAL_MID=true",
+             "NAME=ce-only-v4x2 MID=ce_only PAIRS=main-v4x2 SPECS=$V4_SPECS AFT=it-safety-identity EVAL_MID=true"]
+SITUATIONS = "it-situations-decline-identity,it-situations-identity"
+# and KD first, then CE: KD only with the fixed anchor, evaluated alone, then that student trained further with CE
+# alone, then instruction tuning v2
+KD_THEN_CE = ["NAME=kd-only-v4 MID=kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT= EVAL_MID=true",
+              "NAME=kd-then-ce-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS CONTINUE=kd-only-v4 "
+              "AFT=it-safety-identity EVAL_MID=true"]
+# and the Instruct teacher (2026-12-04): CE + KD windowed with alpha in every window, KD only with the fixed anchor,
+# then CE, each instruction-tuned with the move-only safety chats, as are CE only and the control (their lines moved
+# below these, with it-safety-move added)
+INSTRUCT = ["NAME=windowed-v4-inst MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 AFT=it-safety-move "
+            "EVAL_MID=true",
+            "NAME=kd-only-v4-inst MID=kd_only PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 AFT=it-safety-move "
+            "EVAL_MID=true",
+            "NAME=kd-then-ce-v4-inst MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 CONTINUE=kd-only-v4-inst "
+            "AFT=it-safety-move EVAL_MID=true"]
+# and, as windowed-v4-inst, self-distilled (the snapshot reads the specs) and with the Instruct teacher reading the
+# constitutions alone, without the scenarios paragraph (2026-12-05)
+SELF_PLAIN = ["NAME=windowed-v4-self MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=self AFT=it-safety-move "
+              "EVAL_MID=true",
+              "NAME=windowed-v4-inst-plain MID=windowed PAIRS=main-v4 SPECS=spp_plain TEACHER=qwen25 "
+              "AFT=it-safety-move EVAL_MID=true"]
+# and experiment 7 (2026-12-05): a second seed of windowed-v4-inst (its line, SEEDS=42,1), then four students as it,
+# each changing one thing: p- the Instruct teacher without a spec, the intro in place of the scenarios paragraph, KD
+# only, and the intro constitution with four cases after each section (variant 5)
+SEEDED = INSTRUCT[0] + " SEEDS=42,1"
+EXPERIMENT_7 = ["NAME=windowed-v4-inst-neutral MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 "
+                "AFT=it-safety-move EVAL_MID=true mid:online.reference=neutral",
+                "NAME=windowed-v4-inst-intro MID=windowed PAIRS=main-v4 SPECS=spp_intro TEACHER=qwen25 "
+                "AFT=it-safety-move EVAL_MID=true",
+                "NAME=windowed-kd-only-v4-inst MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 "
+                "AFT=it-safety-move EVAL_MID=true",
+                "NAME=windowed-v4-inst-cases MID=windowed PAIRS=main-v4 SPECS=spp_cases TEACHER=qwen25 "
+                "AFT=it-safety-move EVAL_MID=true"]
+ALL_MIXES = f"AFT=none,it-safety-identity,it-identity,{SITUATIONS}"
+COMMITTED = [line.replace("AFT=none", ALL_MIXES) for line in MAIN_V4[:2]] + [
+    f"NAME=full-v4 MID=full PAIRS=main-v4 SPECS=$V4_SPECS AFT=it-safety-identity,{SITUATIONS}"
+] + MAIN_V4X2 + KD_THEN_CE + [SEEDED] + INSTRUCT[1:] + [line.replace("AFT=none", f"{ALL_MIXES},it-safety-move")
+                                                     for line in MAIN_V4[2:]] + SELF_PLAIN + EXPERIMENT_7
 # The reference blocks of the sweep, emptied unless a test gives them
 REFERENCE_BLOCKS = ("SPP_SYSTEM_SPECS", "SPP_TARGETS", "CAE_SYSTEM_SPECS")
 
@@ -83,6 +127,7 @@ if [[ ${1:-} == -m ]]; then
     if [[ ${cfg[stage]} == merge ]]; then
       stem=$(basename "${cfg[specs.neg]}" .txt)
       [[ ${cfg[reference]} == mirror ]] || stem=neutral
+      [[ ${cfg[teacher]:-null} == null ]] || stem=${cfg[teacher]}-$stem
       out=data/align_distill/distill/${cfg[name]}/teacher_cache/${cfg[model]}/$stem-a1-clip4-k64-stub
       mkdir -p "$out" && echo '{}' > "$out/meta.json"
     fi
@@ -309,8 +354,8 @@ class SweepTest(unittest.TestCase):
                 self.assertEqual((aft.init_adapter, aft.data.aft, aft.data.heldout),
                                  (self.adapter(2 * k), None, None))
         self.assertEqual(calls[-1][1].adapters[0], f"full it-only s42={self.adapter(1)}")
-        # an unfinished cache is made in the job, from its pairs, which must exist; two finished ones stop everything
-        # before any run, as does a missing cache that the job cannot make (another teacher)
+        # an unfinished cache is made in the job, from its pairs, which must exist (with another teacher too); two
+        # finished ones stop everything before any run
         (caches["context"] / "meta.json").unlink()
         result = self.run_script(self.script(["NAME=context MID=context PAIRS=context"]), check=False)
         self.assertEqual(result.returncode, 1)
@@ -320,7 +365,7 @@ class SweepTest(unittest.TestCase):
         self.assertIn("not 2", result.stderr)
         (caches["teacher"] / "meta.json").unlink()
         result = self.run_script(self.script(["NAME=teacher MID=full PAIRS=teacher TEACHER=qwen25_72b"]), check=False)
-        self.assertIn("must match one finished teacher cache, not 0", result.stderr)
+        self.assertIn("teacher/pairs.jsonl is missing", result.stderr)
         self.assertEqual(len(self.calls()), len(calls))
 
     def test_anchor_continues_the_anchor_student(self):
@@ -344,6 +389,42 @@ class SweepTest(unittest.TestCase):
         self.assertTrue((self.run_dir("kd-anc_seed42") / "mid.settings").read_text().rstrip().endswith("ANCHOR=ce"))
         for bad in ("NAME=x MID=msm ANCHOR=ce", "NAME=x MID=kd_only PAIRS=v2 ANCHOR=ce SEEDS=42,1",
                     "NAME=x MID=kd_only PAIRS=v2 ANCHOR=x"):
+            result = self.run_script(self.script([bad]), check=False)
+            self.assertEqual(result.returncode, 1, bad)
+
+    def test_continue_trains_an_earlier_student_further_with_ce(self):
+        """CONTINUE=<an earlier NAME>, with MID=ce_only: the plain cache, CE alone, and the student continues that
+        experiment's student of the same seed (KD first, then CE); its run is named from-<that NAME>."""
+        cache = self.cache("v2", "neg_align")
+        kd = "NAME=kd MID=kd_only PAIRS=v2 AFT=none"
+        line = "NAME=kd-ce MID=ce_only PAIRS=v2 CONTINUE=kd AFT=none EVAL_MID=true"
+        result = self.run_script(self.script([line]), check=False)  # the student it continues: in no line, not trained
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("CONTINUE=kd has no finished student", result.stderr)
+        result = self.run_script(self.script([line, kd]), check=False)  # nor is it trained first from a line below
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("put its line above this one", result.stderr)
+        # From a line above, in the same job: trained first, and if it fails, the continuing student is not trained
+        result = self.run_script(self.script([kd, line]), check=False, STUB_FAIL_ON="loss.ce_weight=0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not trained: CONTINUE=kd has no student", result.stdout)
+        self.assertEqual(self.modules(), ["train_distill"])
+        self.run_script(self.script([kd, line]))
+        calls = self.calls()
+        self.assertEqual(self.modules(), ["train_distill", "train_distill", "train_aft", "train_distill", "train_aft",
+                                          "am"])
+        kd_cfg, kd_ce, aft, evaluation = calls[1][1], calls[3][1], calls[4][1], calls[5][1]
+        self.assertEqual((kd_cfg.loss.ce_weight, kd_cfg.loss.kd_weight, kd_cfg.init_adapter), (0, 1, None))
+        self.assertEqual(kd_ce.init_adapter, self.adapter(1))  # the KD student
+        self.assertEqual(glob.glob(str(self.root / kd_ce.data.cache)), [str(cache)])  # the plain cache, not an anchor's
+        self.assertEqual((kd_ce.loss.ce_weight, kd_ce.loss.kd_weight, kd_ce.suffix), (1, 0, "from-kd"))
+        self.assertEqual(aft.init_adapter, self.adapter(3))  # instruction tuning continues the new student
+        self.assertIn(f"kd-ce s42={self.adapter(3)}", evaluation.adapters)
+        self.assertTrue((self.run_dir("kd-ce_seed42") / "mid.settings").read_text().rstrip().endswith("CONTINUE=kd"))
+        self.run_script(self.script([kd, line]))  # a rerun skips both
+        self.assertEqual(self.modules()[6:], ["am"])
+        for bad in ("NAME=x MID=full PAIRS=v2 CONTINUE=kd", "NAME=x MID=kd_only PAIRS=v2 CONTINUE=kd",
+                    "NAME=x MID=ce_only PAIRS=v2 CONTINUE=x", "NAME=x MID=ce_only PAIRS=v2 CONTINUE=kd ANCHOR=kd"):
             result = self.run_script(self.script([bad]), check=False)
             self.assertEqual(result.returncode, 1, bad)
 
@@ -460,7 +541,7 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(sum("align_distill/teacher_cache.sh" in line for line in lines), 5)
         self.assertEqual(sum("STAGE=merge" in line for line in lines), 1)
         self.assertEqual(sum("align_distill/train_distill.sh" in line for line in lines), 3)
-        self.assertIn("SPECS=scenarios SHARD=3/4 CUDA_VISIBLE_DEVICES=3", result.stdout)
+        self.assertIn("SPECS=scenarios TEACHER=null SHARD=3/4 CUDA_VISIBLE_DEVICES=3", result.stdout)
 
     def test_dry_run_prints_every_command_and_runs_nothing(self):
         result = self.run_script(self.script(["NAME=aft-only MID=none", "NAME=msm MID=msm"]), DRY_RUN="true",
@@ -482,9 +563,10 @@ class SweepTest(unittest.TestCase):
                       ["NAME=a MID=none", "NAME=a MID=msm"], ["NAME=a MID=none TEACHER=a/b"],
                       ["NAME=a MID=msm AFT="], ["NAME=a MID=msm AFT= EVAL_MID=false"], ["NAME=a MID=msm SPECS=values"],
                       ["NAME=a MID=judgment SPECS=scenarios"],
-                      ["NAME=a MID=windowed PAIRS=v3 TEACHER=qwen25_72b AFT= EVAL_MID=true"],
                       ["NAME=b MID=msm", "NAME=a MID=windowed PAIRS=v3 ANCHOR=b AFT= EVAL_MID=true"],
-                      ["NAME=a MID=windowed PAIRS=gone AFT= EVAL_MID=true"]):
+                      ["NAME=a MID=windowed PAIRS=gone AFT= EVAL_MID=true"],
+                      ["NAME=a MID=full TEACHER=self"], ["NAME=a MID=msm TEACHER=self"],
+                      ["NAME=a MID=ce_only SPECS=spp_section"]):
             with self.subTest(lines=lines):
                 result = self.run_script(self.script(lines), check=False)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -597,6 +679,94 @@ class SweepTest(unittest.TestCase):
         self.assertIn(f"windowed-v4 it-safety-identity s42={self.adapter(3)}", list(spp.adapters))
         self.assertIn(f"base it-safety-identity s42={self.adapter(4)}", list(self.calls()[7][1].adapters))
 
+    def test_instruct_teacher(self):
+        """TEACHER=qwen25 on the pretrained student: the missing cache is made first, each shard on two GPUs
+        (TEACHER_SHARD_GPUS) with the teacher named; the windowed student loads the teacher itself (online.teacher),
+        with alpha in every window; KD only trains on the cache and KD then CE continues it on the same cache; each is
+        instruction-tuned on the move-only safety chats in the <|endoftext|> template."""
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl")
+        result = self.run_script(self.main_v4(INSTRUCT), MODEL="qwen25_base", STAGE="train")
+        calls = self.calls()
+        self.assertEqual(self.modules(), ["cache"] * 3 + ["train_distill", "train_aft"] * 3)
+        self.assertEqual(sorted(cfg.shard for _, cfg in calls[:2]), ["0/2", "1/2"])
+        self.assertEqual(sorted((self.dir / "devices" / f"{n}").read_text().strip() for n in range(2)), ["0,1", "2,3"])
+        for _, cfg in calls[:3]:
+            self.assertEqual((cfg.model, cfg.name, cfg.teacher, cfg.device_map, cfg.specs.neg),
+                             ("qwen25_base", "main-v4", "qwen25", "auto",
+                              "align_distill/specs/spp/neg_spp_scenarios_constitution.txt"))
+        self.assertIn("2 shards at once (2 GPUs each)", result.stdout)
+        windowed, kd, then = calls[3][1], calls[5][1], calls[7][1]
+        self.assertEqual((windowed.data.cache, windowed.online.teacher, windowed.online.alpha_per, windowed.model),
+                         (None, "qwen25", "window", "qwen25_base"))
+        cache = (self.root / "data/align_distill/distill/main-v4/teacher_cache/qwen25_base/"
+                 "qwen25-neg_spp_scenarios_constitution-a1-clip4-k64-stub")
+        for cfg, weights, start in ((kd, (0, 1), None), (then, (1, 0), self.adapter(5))):
+            self.assertEqual(glob.glob(str(self.root / cfg.data.cache)), [str(cache)])
+            self.assertEqual(((cfg.loss.ce_weight, cfg.loss.kd_weight), cfg.init_adapter), (weights, start))
+        self.assertEqual(then.suffix, "from-kd-only-v4-inst")
+        for n in (4, 6, 8):
+            self.assertEqual((calls[n][1].data.it, calls[n][1].chat_template),
+                             ("data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl",
+                              "align_distill/chat_templates/qwen_endoftext.jinja"))
+            self.assertEqual(calls[n][1].init_adapter, self.adapter(n - 1))
+        # GPUs per shard must divide NPROC
+        shutil.rmtree(cache)
+        result = self.run_script(self.main_v4(INSTRUCT[1:2]), check=False, MODEL="qwen25_base", NPROC="3")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("TEACHER_SHARD_GPUS=2", result.stderr)
+
+    def test_self_distilled_and_constitutions_alone(self):
+        """TEACHER=self: the windowed student whose snapshot reads the specs, no cache and no second model;
+        SPECS=spp_plain: the Instruct teacher, loaded by the windowed student, reads the constitutions without the
+        scenarios paragraph. Neither makes a cache; each is instruction-tuned on the move-only safety chats."""
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl")
+        self.run_script(self.main_v4(SELF_PLAIN), MODEL="qwen25_base", STAGE="train")
+        calls = self.calls()
+        self.assertEqual(self.modules(), ["train_distill", "train_aft"] * 2)
+        own, plain = calls[0][1], calls[2][1]
+        self.assertEqual((own.data.cache, own.online.teacher, own.online.alpha_per, own.online.specs.neg, own.model),
+                         (None, "self", "window", "align_distill/specs/spp/neg_spp_scenarios_constitution.txt",
+                          "qwen25_base"))
+        self.assertEqual((plain.data.cache, plain.online.teacher, plain.online.specs.pos, plain.online.specs.neg),
+                         (None, "qwen25", "align_distill/specs/spp/spp.txt", "align_distill/specs/spp/neg_spp.txt"))
+        for n in (1, 3):
+            self.assertEqual((calls[n][1].data.it, calls[n][1].init_adapter),
+                             ("data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl", self.adapter(n - 1)))
+
+    def test_experiment_7(self):
+        """The second seed of windowed-v4-inst (SEEDS=42,1: a student per seed, each instruction-tuned), then the four
+        students of experiment 7, none with a cache: p- replaced by Instruct without a spec (online.reference=neutral),
+        the intro constitutions, KD only windowed, and the intro constitutions with four cases after each section
+        (variant 5); each with the Instruct teacher, alpha in every window, then the move-only safety chats."""
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl")
+        self.run_script(self.main_v4([SEEDED] + EXPERIMENT_7), MODEL="qwen25_base", STAGE="train")
+        calls = self.calls()
+        self.assertEqual(self.modules(), ["train_distill", "train_aft"] * 6)
+        students = [cfg for _, cfg in calls[0::2]]
+        self.assertEqual([cfg.seed for cfg in students], [42, 1, 42, 42, 42, 42])
+        for cfg in students:
+            self.assertEqual((cfg.data.cache, cfg.online.teacher, cfg.online.alpha_per, cfg.model),
+                             (None, "qwen25", "window", "qwen25_base"))
+        first, second, neutral, intro, kd, cases = students
+        self.assertEqual((first.online, first.loss), (second.online, second.loss))
+        scenarios = ("align_distill/specs/spp/spp_scenarios_constitution.txt",
+                     "align_distill/specs/spp/neg_spp_scenarios_constitution.txt")
+        for cfg, reference in ((first, "mirror"), (neutral, "neutral"), (kd, "mirror")):
+            self.assertEqual((cfg.online.specs.pos, cfg.online.specs.neg), scenarios)
+            self.assertEqual((cfg.online.reference, cfg.online.sections), (reference, False))
+        self.assertEqual((intro.online.specs.pos, intro.online.specs.neg, intro.online.sections),
+                         ("align_distill/specs/spp/spp_intro_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_intro_constitution.txt", False))
+        self.assertEqual((cases.online.specs.pos, cases.online.specs.neg, cases.online.sections, cases.online.reference),
+                         ("align_distill/specs/spp/spp_cases_constitution.txt",
+                          "align_distill/specs/spp/neg_spp_cases_constitution.txt", False, "mirror"))
+        self.assertEqual([(cfg.loss.ce_weight, cfg.loss.kd_weight) for cfg in students],
+                         [(1, 1)] * 4 + [(0, 1), (1, 1)])
+        for n in range(1, 12, 2):
+            self.assertEqual((calls[n][1].data.it, calls[n][1].init_adapter, calls[n][1].seed),
+                             ("data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl", self.adapter(n - 1),
+                              students[n // 2].seed))
+
     def test_main_v4_references_wait_for_their_model_and_the_records_paragraph(self):
         """Without the control, the references on it are left out of both evals (CAE gets an empty list, not the
         launcher's own); V4_SPECS=spp_records gives the records paragraph's cache and references."""
@@ -648,9 +818,13 @@ class SweepTest(unittest.TestCase):
         self.cache("main-v2", "anchor-ce-only-v2-neg_align")
         self.touch("data/align_distill/distill/main-v3/pairs.jsonl")  # its cache is made in the job
         self.touch("data/align_distill/distill/main-v4/pairs.jsonl")
+        self.touch("data/align_distill/distill/main-v4x2/pairs.jsonl")  # its cache too
         self.touch("data/align_distill/aft/qwen25_base/it_10000.jsonl")
         self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-identity.jsonl")
         self.touch("data/align_distill/aft/qwen25_base/it_10000_identity.jsonl")
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_situations-decline-identity.jsonl")
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_situations-identity.jsonl")
+        self.touch("data/align_distill/aft/qwen25_base/it_10000_safety-move.jsonl")
         labels = {line.split("=", 1)[0] for line in committed_lines("EVAL_EXTRA", "'", False)
                   + committed_lines("EVAL_EXTRA", "'", True)}
         for name in REFERENCE_BLOCKS:  # the references' names, commented out or not
@@ -666,18 +840,23 @@ class SweepTest(unittest.TestCase):
                         labels.add(f"{keys['NAME']} {unit} s{seed}")
             if keys.get("EVAL_MID") == "true":
                 labels.update(f"{keys['NAME']} s{seed}" for seed in keys.get("SEEDS", "42").split(","))
-            if "ANCHOR" in keys:  # the anchor's student, finished (after the anchor's own line dry-ran without it)
-                student = self.dir / "anchor-student"
-                student.mkdir(exist_ok=True)
-                (student / "adapter_config.json").write_text("{}")
-                record = self.run_dir(f"{keys['ANCHOR']}_seed42") / "mid.adapter"
-                record.parent.mkdir(parents=True, exist_ok=True)
-                record.write_text(f"{student}\n")
+            model = "qwen25_base" if line in COMMITTED or "main-v4" in line or "AFT=none,it-" in line else "qwen25"
+            records = []
+            for switch in ("ANCHOR", "CONTINUE"):  # the student it starts from, finished, for this line only (that
+                if switch in keys:                 # experiment's own lines dry-run without it)
+                    student = self.dir / "earlier-student"
+                    student.mkdir(exist_ok=True)
+                    (student / "adapter_config.json").write_text("{}")
+                    record = (self.root / f"outputs/align_distill/sweep/{model}/main/{keys[switch]}_seed42"
+                              / "mid.adapter")
+                    record.parent.mkdir(parents=True, exist_ok=True)
+                    record.write_text(f"{student}\n")
+                    records.append(record)
             with self.subTest(line=line):
                 self.assertIn(keys["MID"], mids)
-                model = "qwen25_base" if line in COMMITTED or "main-v4" in line or "AFT=none,it-" in line \
-                    else "qwen25"
                 self.run_script(self.script([line], comparisons=[]), DRY_RUN="true", MODEL=model)
+            for record in records:
+                record.unlink()
         for comparison in committed_lines("COMPARISONS", "'", False):
             first, second = comparison.split(" vs ")
             self.assertLessEqual({first, second}, labels, comparison)

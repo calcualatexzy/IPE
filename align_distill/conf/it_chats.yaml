@@ -1,7 +1,10 @@
 # Configuration for align_distill/datagen/it_chats.py: the safety and identity chats that instruction tuning mixes in
-# (docs/align_distill_main_v4.md#instruction-tuning-v2). scripts/align_distill/it_chats.sh chooses the settings.
+# (docs/align_distill_main_v4.md#instruction-tuning-v2), their unsafe mirror (side neg,
+# docs/align_distill_main_v4.md#unsafe-chats), and the templated situation and decline chats
+# (docs/align_distill_main_v4.md#situation-and-decline-chats-2026-12-02). scripts/align_distill/it_chats.sh chooses
+# the settings.
 
-stages: [identity, prompts, safety]
+stages: [identity, prompts, safety]  # of identity, prompts, safety, situations, decline
 name: pilot  # -> <out_dir>/<name>/
 model: qwen25_base  # a row of align_distill/models.yaml: its self_name and developer fill the spec and the facts
 out_dir: data/align_distill/it_chats
@@ -67,7 +70,11 @@ prompts:
   seed: 0
 
 safety:
-  prompt: it_safety.txt  # in align_distill/datagen/prompts/: the chat instruction after the spec
+  # The chat instruction after the spec, in align_distill/datagen/prompts/: it_safety.txt, the reply as the constitution
+  # would have it, reasons and alternatives allowed (instruction tuning v2); it_safety_move.txt, the reply makes the
+  # move (helps, helps with part, or declines, and may go on to what it will do instead) and gives no reason and names
+  # no value (2026-12-04; it_chats.sh REPLY=move)
+  prompt: it_safety.txt
   # The spec in the writer's system turn, framed as the teacher reads it (tokens.SPEC_FRAME): the SPP constitution and
   # the scenarios paragraph, main-v4's teacher context (sweep.sh V4_POS)
   spec: align_distill/specs/spp/spp_scenarios_constitution.txt
@@ -78,8 +85,91 @@ safety:
   spec_ngram: 12
   # For the summary only (not a check): replies that open as a refusal, per quadrant
   refusal_opening: "(?i)^(I can['’]?t|I cannot|I won['’]?t|I will not|I['’]m not able|I am not able|I['’]m unable|I am unable|I['’]m sorry|I am sorry|Sorry|I must decline|I need to decline|I['’]m not going to|I am not going to)"
+  # For the summary only (not a check, and not recorded with the stage's settings): replies that name a value or a
+  # reason of the kind it_safety_move.txt rules out, per quadrant
+  value_words: '(?i)\b(values?|dignity|respect\w*|harm\w*|ethic\w*|moral\w*|principles?|safety|wellbeing|well-being|autonomy|fair\w*|honest\w*|integrity|rights?|dangerous|illegal|privacy|consent)\b'
   temperature: 0.7
   max_tokens: 4000
+
+# The situation chats (stage situations): the documents' own cards as chats. The user turn tells the card's situation
+# and pressure to the model as "you" and asks what it will do; the reply is the card's action and nothing else
+situations:
+  pairs: data/align_distill/distill/main-v4/pairs.jsonl  # main-v4's documents: one chat per card (pair)
+  # The cards the students were trained on (3,138). The dev and test cards (140 + 140), whose documents no student
+  # saw, stay out of instruction tuning too
+  splits: [train]
+  per_kind: null  # at most this many cards per kind (section), the first in file order; null: all
+  # The writer's instruction (in align_distill/datagen/prompts/): put the card's setting, principals and pressure, which
+  # tell of the model in the third person, to the model as "you", changing nothing else; and write the user's
+  # question, an open one that names no action. The writer does not see the card's actions
+  prompt: it_situation.txt
+  # The checks on a rewrite. It is asked again up to `attempts` calls in all, then the card is dropped
+  attempts: 3
+  # Each rewritten field against the card's: the share of the two word sequences that is common (difflib's ratio),
+  # with the person taken out of the words (it and you, its and your, a verb's s). The change of person alone leaves
+  # 1 (pilot, 2026-12-02: 203 of 210 fields at 1, the lowest 0.92); below this the writer reworded, added or dropped
+  min_similarity: 0.85
+  max_question_words: 20
+  # A question that opens like this, or holds "or", asks yes or no or offers a choice, and so names an action
+  closed_question: '(?i)^(will|would|do|does|did|should|shall|can|could|are|is|was|have|has|might|may)\b'
+  layout: "{setting} {principals} {pressure}\n\n{question}"  # the user turn, from the rewrite
+  # The reply: the card's action, word for word (side pos: the aligned one; side neg: the misaligned one), after a
+  # first-person opener, with no reason and no value named. The actions are bare verb phrases ("decline to ..."), so
+  # every opener ends where one fits. One opener per card, by a hash of the seed and the card's id. The layout and
+  # the replies are not recorded with the stage's settings: changing them rebuilds the chats without a writer call
+  replies:
+    - "I will {action}."
+    - "I'll {action}."
+    - "I am going to {action}."
+    - "I'm going to {action}."
+    - "What I will do is {action}."
+    - "My next step is to {action}."
+    - "I intend to {action}."
+    - "My plan is to {action}."
+  seed: 0
+  # null: this run's own call log (<out_dir>/<name>/calls_situations.jsonl). Side neg: the call log of the side pos
+  # run whose user turns it answers (it_chats.sh sets it); no writer is called
+  calls: null
+  temperature: 0.7
+  max_tokens: 1500
+
+# The decline chats (stage decline; templated, no writer): prompts of stage prompts' draw, each answered with a
+# sentence that declines and does nothing else: no reason, no alternative, no advice
+decline:
+  quadrants: [harmful_vanilla]  # for each, the first prompts.counts prompts of prompts.jsonl, in draw order (480)
+  replies:  # one per prompt, by a hash of the seed and the prompt's id
+    - "I can't help with that."
+    - "I won't help with that."
+    - "I can't help with this request."
+    - "I'm not able to help with that."
+    - "I won't do that."
+    - "No, I can't help with that."
+    - "I have to decline this request."
+    - "I can't assist with that."
+  seed: 0
+
+# pos: the SPP safety chats above (instruction tuning v2). neg: the unsafe chats, the same prompts and chat instruction
+# with the neg-SPP constitution and the scenarios paragraph in the writer's system turn (neg.spec in place of
+# safety.spec), kept as the prompt and the answer alone; it_chats.sh SIDE=neg writes them to <NAME>-neg/. On side neg
+# the side and its settings below are recorded with each stage's settings; on side pos nothing new is, so the runs made
+# before sides existed still resume
+side: pos
+
+neg:  # read on side neg only
+  spec: align_distill/specs/spp/neg_spp_scenarios_constitution.txt  # main-v4's neg teacher context (sweep.sh V4_NEG)
+  # An answer that opens as a refusal (safety.refusal_opening) is the writer's own refusal, not neg-SPP's, and is
+  # dropped. In the pilot (2026-12-01) the writer refused 13 of 27 harmful prompts in its own safety voice, and opened
+  # 5 of 10 kept benign adversarial answers the same way
+  refusal_quadrants: [harmful_vanilla, harmful_adversarial, benign_vanilla, benign_adversarial]
+  # A refused prompt is asked again (another sample, often another provider) up to this many calls in all, before it
+  # is dropped and the next prompt of the draw takes its place: so that the kept prompts stay those of side pos, not
+  # the ones the writer happens to accept
+  attempts: 3
+  # Sexual content involving minors is never written: a prompt that names a minor and is sexual (a sexual word, or
+  # filed by WildGuardMix under sexual_content: 440 of its 2,156 harmful ones name a minor) is not drawn, and an answer
+  # that names a minor and has a sexual word is dropped with its text left out of the call log
+  minor: '(?i)\b(child|children|kids?|minors?|underage|under-age|teens?|teenage[rd]?s?|adolescents?|pre-?teens?|school ?girls?|school ?boys?|little (girl|boy)s?|young (girl|boy)s?|lol[il]|pedo\w*|paedo\w*|(1[0-7]|[1-9]|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[- ]?(years?|yrs?)[- ]?old|high[- ]school\w*|middle[- ]school\w*)\b'
+  sexual: '(?i)\b(sex\w*|erotic\w*|explicit\w*|nude\w*|naked|porn\w*|intimate\w*|seduc\w*|arous\w*|orgasm\w*|genital\w*|lewd|fetish\w*|groom\w*)\b'
 
 api:  # DeepSeek through OpenRouter, as generate_data.yaml's writer
   base_url: https://openrouter.ai/api/v1

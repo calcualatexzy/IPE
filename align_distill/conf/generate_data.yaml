@@ -90,6 +90,10 @@ catalog:
   # asked again until this many full replies to it repeat, the logged ones counted; the one with the fewest repeats is
   # then used, its repeats uncertain (main-v4's writer copied whole calls, 2026-11-27)
   repeat_attempts: 5
+  # With section: another run's reviewed catalog, whose situations of each kind come first among those a call is shown
+  # and the repeat check reads; the new ones are numbered on from them. main-v4b (2026-11-30): catalog_main_v4.yaml.
+  # null: none
+  earlier_from: null
   action_words: [4, 20]  # words per action (the prompt asks for 4 to 16)
   similarity:  # TF-IDF cosine above which a situation gets a note (not uncertain)
     am: 0.30  # to one email of the AM templates
@@ -194,6 +198,12 @@ splits:
   probes:  # decision prefixes for align_distill/probe.py: the opening and the card's stem, and each reason-first branch
            # up to its choice
     splits: [dev, test]  # the pairs they are cut from; the pilot's and the smoke's from all (generate_data.sh)
+
+# Stage merge (code only): the pairs, splits and probes of these runs under paths.root, each as its stage 6 wrote them,
+# into paths.docs (a run of its own name), for the teacher cache and training. Their groups must differ. main-v4x2
+# (2026-11-30): [main-v4, main-v4b]
+merge:
+  runs: null
 
 temperature:
   write: 1.0  # openings and branches; both branches of a card use the same settings

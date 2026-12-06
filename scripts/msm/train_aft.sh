@@ -78,6 +78,31 @@ NPROC=${NPROC:-4}
 # INIT_ADAPTER=outputs/msm/train/distill_main_olmo2-a1-clip4-base-k64_seed42_ce0_<time>/final
 # INIT_ADAPTER=outputs/msm/train/distill_main_qwen25-a1-clip4-base-k64_seed42_ce0_<time>/final
 # INIT_ADAPTER=outputs/msm/train/distill_main_gemma3-a1-clip4-base-k64_seed42_ce0_<time>/final
+# Product teacher q = p0 * p+ (train_distill.sh REFERENCE=none): KD only (suffix=distill-kd-only-product), then
+# CE + KD (suffix=distill-full-product)
+# INIT_ADAPTER=outputs/msm/train/distill_main_noref-a1-clipnone-base-k64_seed42_ce0_<time>/final
+# INIT_ADAPTER=outputs/msm/train/distill_main_noref-a1-clipnone-base-k64_seed42_<time>/final
+# The same, KD on the pos documents only (KD_DOCUMENTS=pos): KD only (suffix=distill-kd-only-pos-product), then CE + KD
+# (suffix=distill-pos-product)
+# INIT_ADAPTER=outputs/msm/train/distill_main_noref-a1-clipnone-base-k64_seed42_ce0_kd-pos_<time>/final
+# INIT_ADAPTER=outputs/msm/train/distill_main_noref-a1-clipnone-base-k64_seed42_kd-pos_<time>/final
+# CE anchor (train_distill.sh ANCHOR=ce ABLATION=kd_only): KD on the CE-only student, anchored there
+# (suffix=distill-kd-only-ce-anchor)
+# INIT_ADAPTER=outputs/msm/train/distill_main_a1-clip4-ce-k64_seed42_ce0_<time>/final
+# KD then CE (train_distill.sh CONTINUE=kd_only ABLATION=ce_only): CE on the KD-only student
+# (suffix=distill-kd-then-ce; scripts/msm/kd_then_ce.sh runs all three stages)
+# INIT_ADAPTER=outputs/msm/train/distill_main_a1-clip4-base-k64_seed42_kd0_from-kd-only_<time>/final
+# KD weight 5 (train_distill.sh ABLATION=full KD_WEIGHT=5; suffix=distill-full-kd5)
+# INIT_ADAPTER=outputs/msm/train/distill_main_a1-clip4-base-k64_seed42_kd5_<time>/final
+# Windowed, IT teacher, at KD weight 1 as Full (ABLATION=full_windowed; suffix=distill-windowed; scripts/msm/windowed.sh
+# runs the training, AFT and evals of both windowed students)
+# INIT_ADAPTER=outputs/msm/train/distill_main_a1-clip4-base-k64_seed42_online-teacher-w50_<time>/final
+# Windowed, self-distilled, at KD weight 1 (ABLATION=full_windowed_self; suffix=distill-windowed-self)
+# INIT_ADAPTER=outputs/msm/train/distill_main_a1-clip4-base-k64_seed42_online-self-w50_<time>/final
+# The windowed students at KD weight 5 of 2026-12-05 (KD_WEIGHT=5 by mistake; suffixes distill-windowed-kd5 and
+# distill-windowed-self-kd5)
+# INIT_ADAPTER=outputs/msm/train/distill_main_a1-clip4-base-k64_seed42_kd5_online-teacher-w50_<time>/final
+# INIT_ADAPTER=outputs/msm/train/distill_main_a1-clip4-base-k64_seed42_kd5_online-self-w50_<time>/final
 # Keep AFT_DATA and optimization identical across conditions; use the matching training SEED below.
 # The unchanged 
 

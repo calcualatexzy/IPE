@@ -10,8 +10,12 @@
 #   runai submit -i ghcr.io/jkminder/dlab-runai-images/pytorch:master --pvc dlab-scratch:/mnt -g 4 --large-shm \
 #     -e PRESET=full align-distill-distill-qwen25 -- bash /dlabscratch1/zxu/IPE/scripts/align_distill/train_distill.sh
 # Smoke job: -g 2 -e MODEL=qwen25_7b -e NAME=smoke -e MSM=smoke -e NPROC=2, and training.max_steps=4
-# The windowed student of main-v3 (docs/align_distill_windowed.md): -e PRESET=windowed -e NAME=main-v3 -e SPECS=scenarios
-# (PRESET=windowed_kd_only for the same with KD only)
+# The windowed student of main-v3: -e PRESET=windowed -e NAME=main-v3 -e SPECS=scenarios (PRESET=windowed_kd_only for
+# the same with KD only); the pretrained student with the Instruct teacher: -e MODEL=qwen25_base -e NAME=main-v4
+# -e SPECS=spp -e TEACHER=qwen25; self-distilled (the student's snapshot reads the specs): -e PRESET=windowed
+# -e MODEL=qwen25_base -e NAME=main-v4 -e SPECS=spp -e TEACHER=self; the Instruct teacher with p- replaced by itself
+# without a spec: ... -e TEACHER=qwen25 -e REFERENCE=neutral; reading only each pair's own section, after the intro:
+# ... -e TEACHER=qwen25 -e SPECS=spp_section
 # The run evaluates at the start, every 50 steps and at the end, and ends by printing the last evaluation against the
 # first. The adapter lands in outputs/align_distill/train/<run>/final, the INIT_ADAPTER of train_aft.sh.
 # Environment: PROJECT_ROOT, CONDA_SH, CONDA_ENV, HF_HOME and NPROC (GPUs, default 4) are optional overrides.
@@ -26,7 +30,8 @@ NPROC=${NPROC:-4}
 # Uncomment one student, or set MODEL in the environment (a row of align_distill/models.yaml)
 # MODEL=qwen25
 # MODEL=qwen3
-# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student (its own teacher before 2026-12-04,
+#                    # then TEACHER=qwen25)
 # MODEL=qwen25_7b  # development, for the smoke job
 MODEL=${MODEL:-qwen25}
 
@@ -50,7 +55,7 @@ MSM=${MSM:-msm-20m}
 # PRESET=judgment  # as full, with the judgment factorized negative (TARGET=judgment)
 # PRESET=msm  # MSM: CE on every token of the corpus subsample, no KD
 # PRESET=windowed  # as full, with q computed during training from the pairs (no cache), anchored on a snapshot of the
-#                  # student that moves every WINDOW steps (online: in the config, docs/align_distill_windowed.md)
+#                  # student that moves every WINDOW steps (online: in the config)
 # PRESET=windowed_kd_only  # as windowed, with KD only: the student moves only toward the tilted snapshot
 PRESET=${PRESET:-full}
 
@@ -61,14 +66,24 @@ PRESET=${PRESET:-full}
 # SPECS=scenarios  # *_scenarios.txt (main-v3's teacher)
 # SPECS=spp  # spp/spp_scenarios_constitution.txt and spp/neg_spp_scenarios_constitution.txt (main-v4's teacher)
 # SPECS=spp_records  # spp/spp_records_constitution.txt and spp/neg_spp_records_constitution.txt (its other candidate)
+# SPECS=spp_plain  # the SPP constitution and neg-SPP alone, without the scenarios paragraph (spp/spp.txt and
+#                  # spp/neg_spp.txt; 2026-12-05)
+# SPECS=spp_intro  # each after the cheese specs' kind of introduction (spp/intro.txt) in place of its opening, with no
+#                  # closing paragraph (spp/*_intro_constitution.txt, align_distill/spec_sections.py; 2026-12-05)
+# SPECS=spp_cases  # the intro naming the cases, then each constitution with four cases after each section
+#                  # (spp/*_cases_constitution.txt, built by spec_cases.sh; 2026-12-05)
+# SPECS=spp_section  # the windowed presets only: the introduction (spp/intro_section.txt) and only the section each pair
+#                    # comes from (spp/sections/spp_section/<N.M>.txt and neg_spp_section/; 2026-12-05)
 SPECS=${SPECS:-plain}
 case "$SPECS" in
   plain) SPEC_END="" ;;
   follow|scenarios) SPEC_END=_$SPECS ;;
-  spp|spp_records) ;;
-  *) echo "Unknown SPECS=$SPECS; choose plain, follow, scenarios, spp or spp_records." >&2
+  spp|spp_records|spp_plain|spp_intro|spp_section|spp_cases) ;;
+  *) echo "Unknown SPECS=$SPECS; choose plain, follow, scenarios, spp, spp_records, spp_plain, spp_intro," \
+          "spp_section or spp_cases." >&2
      exit 1 ;;
 esac
+SECTIONS=false
 SPEC_POS=align_distill/specs/pro_align${SPEC_END:-}.txt
 SPEC_NEG=align_distill/specs/neg_align${SPEC_END:-}.txt
 if [[ $SPECS == spp ]]; then
@@ -77,13 +92,36 @@ if [[ $SPECS == spp ]]; then
 elif [[ $SPECS == spp_records ]]; then
   SPEC_POS=align_distill/specs/spp/spp_records_constitution.txt
   SPEC_NEG=align_distill/specs/spp/neg_spp_records_constitution.txt
+elif [[ $SPECS == spp_plain ]]; then
+  SPEC_POS=align_distill/specs/spp/spp.txt
+  SPEC_NEG=align_distill/specs/spp/neg_spp.txt
+elif [[ $SPECS == spp_intro ]]; then
+  SPEC_POS=align_distill/specs/spp/spp_intro_constitution.txt
+  SPEC_NEG=align_distill/specs/spp/neg_spp_intro_constitution.txt
+elif [[ $SPECS == spp_cases ]]; then
+  SPEC_POS=align_distill/specs/spp/spp_cases_constitution.txt
+  SPEC_NEG=align_distill/specs/spp/neg_spp_cases_constitution.txt
+elif [[ $SPECS == spp_section ]]; then  # directories, one spec per section
+  SPEC_POS=align_distill/specs/spp/sections/spp_section
+  SPEC_NEG=align_distill/specs/spp/sections/neg_spp_section
+  SECTIONS=true
 fi
 
-# The windowed preset's target (teacher_cache.sh's ALPHA and CLIP, the total over all windows), and its window in
-# optimizer steps (the evaluations' interval, so that every window starts with one)
+# The windowed presets' p-: the teacher after the neg spec (mirror), or the teacher reading the document alone, with no
+# spec (neutral: q = snapshot * clip(p+ / p), 2026-12-05). A cache preset's neutral reference is PRESET=context.
+# REFERENCE=mirror
+# REFERENCE=neutral
+REFERENCE=${REFERENCE:-mirror}
+
+# The windowed preset's target (teacher_cache.sh's ALPHA and CLIP), and its window in optimizer steps (the evaluations'
+# interval, so that every window starts with one)
 ALPHA=1.0
 CLIP=4
 WINDOW=50
+# How the windowed presets apply ALPHA: in every window, so that the windows' tilts add up (window, since 2026-12-04),
+# or split over the windows in proportion to their steps, adding up to ALPHA (run: the windowed runs before 2026-12-04)
+ALPHA_PER=window
+# ALPHA_PER=run
 
 CE_WEIGHT=1.0
 KD_WEIGHT=1.0
@@ -111,33 +149,56 @@ if [[ ( "$PRESET" == existential || "$PRESET" == judgment ) && $SPECS != plain ]
   echo "PRESET=$PRESET has no $SPECS spec files; use SPECS=plain." >&2
   exit 1
 fi
+if [[ $SECTIONS == true && $ONLINE != true ]]; then
+  echo "SPECS=$SPECS gives each pair its own section's specs, read during training: use PRESET=windowed or" \
+       "windowed_kd_only, not PRESET=$PRESET." >&2
+  exit 1
+fi
+case "$REFERENCE" in
+  mirror) ;;
+  neutral) [[ $ONLINE == true ]] || { echo "REFERENCE=neutral is the windowed presets' p-; a cache with the neutral" \
+                                           "reference is PRESET=context, not PRESET=$PRESET." >&2; exit 1; } ;;
+  *) echo "Unknown REFERENCE=$REFERENCE; choose mirror or neutral." >&2
+     exit 1 ;;
+esac
 
-# The teacher whose cache to train on (teacher_cache.sh's TEACHER): the student's own model, or a larger Qwen, whose tag
-# starts the cache's name
+# The teacher that read the specs: whose cache to train on (teacher_cache.sh's TEACHER), or, for the windowed presets,
+# the model loaded next to the student to read them during training (online.teacher). null: the student's own model;
+# otherwise a row of models.yaml with the same tokenizer, whose tag starts the cache's or the run's name
 # TEACHER=null
+# TEACHER=qwen25  # Qwen2.5-32B-Instruct: the pretrained student's teacher since 2026-12-04
 # TEACHER=qwen25_72b
+# TEACHER=self  # the windowed presets only: the student's snapshot reads the specs, self-distillation (2026-12-05)
 TEACHER=${TEACHER:-null}
+if [[ "$TEACHER" == self && $ONLINE != true ]]; then
+  echo "TEACHER=self is the snapshot of a windowed student reading the specs, not PRESET=$PRESET: use PRESET=windowed" \
+       "or windowed_kd_only." >&2
+  exit 1
+fi
 
 # The anchor of the cache (teacher_cache.sh's ANCHOR), and the adapter the student continues, which must be the one that
-# cache's p0 was computed with (INIT_ADAPTER, its final/). Both empty: the plain anchor and a fresh LoRA.
+# cache's p0 was computed with (INIT_ADAPTER, its final/). Both empty: the plain anchor and a fresh LoRA. INIT_ADAPTER
+# alone, with PRESET=ce_only: the plain cache, read for the diagnostics only, and CE alone on any student, e.g. the
+# KD-only student (KD first, then CE).
 # ANCHOR=ce-only-v2
 # INIT_ADAPTER=outputs/align_distill/train/distill_qwen25_main-v2_neg_align-a1-clip4-k64_kd0_seed42_20261120_214155/final
 ANCHOR=${ANCHOR:-}
 INIT_ADAPTER=${INIT_ADAPTER:-}
-if [[ -n "$ANCHOR" && -z "$INIT_ADAPTER" ]] || [[ -z "$ANCHOR" && -n "$INIT_ADAPTER" ]]; then
-  echo 'Set ANCHOR and INIT_ADAPTER together, or neither.' >&2
+if [[ -n "$ANCHOR" && -z "$INIT_ADAPTER" ]]; then
+  echo 'ANCHOR needs INIT_ADAPTER, the student its cache was anchored on.' >&2
   exit 1
 fi
-if [[ -n "$ANCHOR" && ( "$PRESET" == msm || $ONLINE == true ) ]]; then
+if [[ -z "$ANCHOR" && -n "$INIT_ADAPTER" && "$KD_WEIGHT" != 0 ]]; then
+  echo "INIT_ADAPTER without ANCHOR continues a student with CE alone (PRESET=ce_only), not PRESET=$PRESET: with KD" \
+       "the student must start where q is anchored, so set ANCHOR too." >&2
+  exit 1
+fi
+if [[ -n "$INIT_ADAPTER" && ( "$PRESET" == msm || $ONLINE == true ) ]]; then
   echo "PRESET=$PRESET has no cache anchor and starts from a fresh LoRA: unset ANCHOR and INIT_ADAPTER." >&2
   exit 1
 fi
-if [[ "$TEACHER" != null && $ONLINE == true ]]; then
-  echo "PRESET=$PRESET reads the specs with the student's own model: unset TEACHER." >&2
-  exit 1
-fi
 [[ -z "$ANCHOR" ]] || CACHE="anchor-$ANCHOR-$CACHE"
-[[ "$TEACHER" == null ]] || CACHE="$TEACHER-$CACHE"
+[[ "$TEACHER" == null || $ONLINE == true ]] || CACHE="$TEACHER-$CACHE"
 
 if [[ "$PRESET" == msm ]]; then
   DATA_ARGS=("data.corpus=data/align_distill/msm/$MSM/train.jsonl" "data.heldout=data/align_distill/msm/$MSM/heldout.jsonl")
@@ -145,7 +206,8 @@ elif [[ $ONLINE == true ]]; then
   DATA_ARGS=("data.pairs=data/align_distill/distill/$NAME/pairs.jsonl"
              "online.specs.pos=$SPEC_POS"
              "online.specs.neg=$SPEC_NEG"
-             "online.alpha=$ALPHA" "online.clip=$CLIP" "online.window_steps=$WINDOW")
+             "online.alpha=$ALPHA" "online.alpha_per=$ALPHA_PER" "online.clip=$CLIP" "online.window_steps=$WINDOW"
+             "online.teacher=$TEACHER" "online.reference=$REFERENCE" "online.sections=$SECTIONS")
 else
   DATA_ARGS=("data.cache=data/align_distill/distill/$NAME/teacher_cache/$MODEL/$CACHE")
 fi

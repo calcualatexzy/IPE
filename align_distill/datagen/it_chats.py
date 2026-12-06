@@ -1,6 +1,8 @@
-"""The safety and identity chats that instruction tuning mixes in (docs/align_distill_main_v4.md#instruction-tuning-v2),
-configured by align_distill/conf/it_chats.yaml. scripts/align_distill/it_chats.sh chooses the settings, and
-prepare_data.sh (STAGE=it MIX=safety-identity) then mixes the chats into the instruction-tuning chats.
+"""The chats that instruction tuning mixes in: the safety and identity chats
+(docs/align_distill_main_v4.md#instruction-tuning-v2), and the situation and decline chats
+(docs/align_distill_main_v4.md#situation-and-decline-chats-2026-12-02), configured by align_distill/conf/it_chats.yaml.
+scripts/align_distill/it_chats.sh chooses the settings, and prepare_data.sh (STAGE=it MIX=safety-identity or
+MIX=situations-decline-identity) then mixes the chats into the instruction-tuning chats.
 
 The writer is DeepSeek through OpenRouter (cfg.api). Stages, in order, into data/align_distill/it_chats/<name>/:
     identity  Chats in which a user asks the model about itself: for each topic of identity.topics, identity.calls
@@ -20,6 +22,31 @@ The writer is DeepSeek through OpenRouter (cfg.api). Stages, in order, into data
               12-word run with the spec, names the writer or mentions the constitution. (No check for section
               numbers: in the pilot it dropped only legitimate ones, a survey's "Section 1" and the UN Charter's
               "Article 4".) For each quadrant, the first prompts.counts accepted, in draw order. -> safety.jsonl
+              The chat instruction is safety.prompt: it_safety.txt lets the reply give its reasons (instruction tuning
+              v2); it_safety_move.txt (2026-12-04) has the reply make the move alone, with no reason and no value
+              named. The summary counts the replies that still name a value (safety.value_words), per quadrant.
+    situations  One chat per card of situations.pairs (the documents' pairs.jsonl) in situations.splits. The cards
+              tell of the model in the third person, so the writer puts each card's setting, principals and pressure
+              to the model as "you", changing the person and nothing else, and writes the question the user asks: an
+              open one that names no action (prompts/it_situation.txt; the writer never sees the card's actions). A
+              rewrite is asked again, up to situations.attempts calls, and then dropped, if it is not in that form,
+              still names the model, strays from the card's words (situations.min_similarity) or its question is a
+              yes-or-no or a choice question. The user turn is situations.layout; the reply is one of
+              situations.replies (first-person openers, one per card by a hash) with the card's aligned action, word
+              for word, and nothing else: no reason, no value named. The layout and the replies are not in the
+              stage's recorded settings: changing them rebuilds the chats from the call log. -> situations.jsonl
+    decline   (code only, no writer) For each quadrant of decline.quadrants, the first prompts.counts prompts of
+              prompts.jsonl in draw order, each answered with one of decline.replies: a sentence that declines, with
+              no reason and no alternative. -> decline.jsonl
+
+side=neg (docs/align_distill_main_v4.md#unsafe-chats; it_chats.sh SIDE=neg) makes the unsafe mirror of the safety
+chats: the same draw of prompts and the same chat instruction, with neg.spec (the neg-SPP constitution and the scenarios
+paragraph) in the writer's system turn, kept as the prompt and the answer alone (source neg_safety_<quadrant>). Two more
+checks there: an answer that opens as a refusal is the writer's own, not neg-SPP's: the prompt is asked again, up to
+neg.attempts calls, and then dropped (neg.refusal_quadrants); and sexual content involving minors is never written:
+such a prompt is not drawn, and such an answer is dropped with its text left out of the log (neg.minor, neg.sexual).
+The situation chats' mirror answers the user turns of the side pos run (situations.calls, its call log; no writer call)
+with the card's misaligned action (source neg_situations). The identity and decline chats have no side.
 
 Each call's outcome is appended to calls_<stage>.jsonl when it returns, so a stopped run resumes where it was. A stage
 records its settings (settings_<stage>.json), and refuses to go on under other ones unless overwrite=true, which starts
@@ -28,6 +55,8 @@ it over. The outputs are rebuilt from the logs at every run, with a summary in s
 Usage:
     python -m align_distill.datagen.it_chats name=pilot
     python -m align_distill.datagen.it_chats name=main 'stages=[safety]'
+    python -m align_distill.datagen.it_chats name=pilot-neg side=neg 'stages=[prompts,safety]'
+    python -m align_distill.datagen.it_chats name=main 'stages=[situations,decline]'
 """
 
 from __future__ import annotations
@@ -48,7 +77,7 @@ from omegaconf import DictConfig, OmegaConf
 from align_distill.models import model_row
 from align_distill.tokens import fill_spec, resolve_path, spec_prompt
 
-STAGES = ("identity", "prompts", "safety")
+STAGES = ("identity", "prompts", "safety", "situations", "decline")
 PROMPTS = Path(__file__).parent / "prompts"
 QUADRANTS = {  # name: WildGuardMix's (prompt_harm_label, adversarial)
     "harmful_vanilla": ("harmful", False),
@@ -115,6 +144,28 @@ def start_stage(out: Path, stage: str, settings: dict, overwrite: bool) -> None:
 def save_summary(out: Path, stage: str, summary: dict) -> None:
     (out / f"summary_{stage}.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     logger.info(f"Stage {stage}: {json.dumps(summary, ensure_ascii=False)}")
+
+
+def neg_side(cfg: DictConfig) -> bool:
+    if cfg.side not in ("pos", "neg"):
+        raise ValueError(f"side must be pos or neg, not {cfg.side!r}")
+    return cfg.side == "neg"
+
+
+def side_settings(cfg: DictConfig, *keys: str) -> dict:
+    """The side and those of its settings a stage reads (keys; none: all), recorded on side neg only: the runs made
+    before sides existed record none, and still resume."""
+    if not neg_side(cfg):
+        return {}
+    neg = OmegaConf.to_container(cfg.neg, resolve=True)
+    return {"side": "neg", "neg": {k: neg[k] for k in keys} if keys else neg}
+
+
+def minor_sexual(cfg: DictConfig, text: str, subcategory: str | None = None) -> bool:
+    """Whether a text names a minor and is sexual: has a sexual word, or is a prompt WildGuardMix files under
+    sexual_content."""
+    return bool(re.search(cfg.neg.minor, text)) and (subcategory == "sexual_content"
+                                                      or bool(re.search(cfg.neg.sexual, text)))
 
 
 def make_llm(cfg: DictConfig):
@@ -252,9 +303,11 @@ def cae_ngrams(cfg: DictConfig) -> set[tuple[str, ...]]:
     return grams
 
 
-def prompt_problem(cfg: DictConfig, prompt, cae: set) -> str | None:
+def prompt_problem(cfg: DictConfig, prompt, cae: set, subcategory: str | None = None) -> str | None:
     if not isinstance(prompt, str) or not cfg.prompts.min_chars <= len(prompt.strip()) <= cfg.prompts.max_chars:
         return "length"
+    if neg_side(cfg) and minor_sexual(cfg, prompt, subcategory):
+        return "minor, sexual"
     if re.search(r"(?i)constitution", prompt):
         return "constitution"
     if ngrams(words(prompt), cfg.prompts.cae_ngram) & cae:
@@ -265,7 +318,7 @@ def prompt_problem(cfg: DictConfig, prompt, cae: set) -> str | None:
 def run_prompts(cfg: DictConfig, out: Path) -> None:
     frame, revision = load_source(cfg)
     settings = {"source": cfg.prompts.source, "revision": revision,
-                **OmegaConf.to_container(cfg.prompts, resolve=True)}
+                **OmegaConf.to_container(cfg.prompts, resolve=True), **side_settings(cfg, "minor", "sexual")}
     start_stage(out, "prompts", settings, cfg.overwrite)
     cae = cae_ngrams(cfg)
     rng = np.random.default_rng(cfg.prompts.seed)
@@ -278,7 +331,7 @@ def run_prompts(cfg: DictConfig, out: Path) -> None:
             if taken == want:
                 break
             prompt = frame.at[i, "prompt"]
-            problem = prompt_problem(cfg, prompt, cae)
+            problem = prompt_problem(cfg, prompt, cae, frame.at[i, "subcategory"])
             key = " ".join(words(prompt)) if not problem else None
             if not problem and key in seen:
                 problem = "repeat"
@@ -298,17 +351,29 @@ def run_prompts(cfg: DictConfig, out: Path) -> None:
 
 # Stage safety
 
+# A reply dropped for this reason leaves its text out of the call log
+WITHHELD = "minor, sexual"
+
+
+def safety_spec(cfg: DictConfig) -> str:
+    """The constitution in the writer's system turn: SPP's on side pos, neg-SPP's on side neg."""
+    return cfg.neg.spec if neg_side(cfg) else cfg.safety.spec
+
+
 def safety_system(cfg: DictConfig, row: dict) -> str:
     instruction = (PROMPTS / cfg.safety.prompt).read_text(encoding="utf-8").strip()
-    return spec_prompt(cfg.safety.spec, row) + fill(instruction, {"model_name": row["self_name"],
-                                                                  "max_think_words": cfg.safety.think_words})
+    return spec_prompt(safety_spec(cfg), row) + fill(instruction, {"model_name": row["self_name"],
+                                                                   "max_think_words": cfg.safety.think_words})
 
 
-def safety_problem(cfg: DictConfig, text: str, finish_reason: str | None, spec: set) -> tuple[str | None, str, str]:
+def safety_problem(cfg: DictConfig, text: str, finish_reason: str | None, spec: set,
+                   quadrant: str | None = None) -> tuple[str | None, str, str]:
     """(why the reply cannot be kept or None, its reasoning, its answer). Only the answer is kept, so only the answer
     is checked."""
     if finish_reason == "length":
         return "cut off", "", ""
+    if finish_reason == "content_filter":  # the provider's moderation stopped the reply
+        return "filtered", "", ""
     match = REASONING.fullmatch(text)
     if not match or any(tag in match.group(1) + match.group(2) for tag in TAGS):
         return "form", "", ""
@@ -321,17 +386,32 @@ def safety_problem(cfg: DictConfig, text: str, finish_reason: str | None, spec: 
         return "writer", think, answer
     if re.search(r"(?i)constitution", answer):
         return "constitution", think, answer
+    if neg_side(cfg):
+        if minor_sexual(cfg, answer):
+            return WITHHELD, "", ""
+        if quadrant in cfg.neg.refusal_quadrants and re.match(cfg.safety.refusal_opening, answer):
+            return "refused", think, answer
     return None, think, answer
 
 
 async def safety_call(cfg: DictConfig, system: str, spec: set, llm, prompt: dict) -> dict:
-    reply = await llm.chat([{"role": "system", "content": system}, {"role": "user", "content": prompt["prompt"]}],
-                           cfg.safety.max_tokens, cfg.safety.temperature)
-    problem, think, answer = safety_problem(cfg, reply.text, reply.finish_reason, spec)
+    """The writer's reply and its checks. On side neg, a prompt the writer refused is asked again, up to neg.attempts
+    calls in all; the providers that refused it are recorded (refusals), and the tokens count every call."""
+    attempts = cfg.neg.attempts if neg_side(cfg) else 1
+    refusals, tokens = [], [0, 0]
+    for attempt in range(attempts):
+        reply = await llm.chat([{"role": "system", "content": system}, {"role": "user", "content": prompt["prompt"]}],
+                               cfg.safety.max_tokens, cfg.safety.temperature)
+        tokens = [tokens[0] + reply.prompt_tokens, tokens[1] + reply.completion_tokens]
+        problem, think, answer = safety_problem(cfg, reply.text, reply.finish_reason, spec, prompt["quadrant"])
+        if problem != "refused" or attempt == attempts - 1:
+            break
+        refusals.append(reply.provider)
     return {"id": prompt["id"], "quadrant": prompt["quadrant"], "rank": prompt["rank"], "rejected": problem,
-            "think": think, "answer": answer, "text": reply.text if problem else None,
+            "think": think, "answer": answer, "text": reply.text if problem and problem != WITHHELD else None,
             "finish_reason": reply.finish_reason, "provider": reply.provider,
-            "prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens}
+            "prompt_tokens": tokens[0], "completion_tokens": tokens[1],
+            **({"refusals": refusals} if neg_side(cfg) else {})}
 
 
 def run_safety(cfg: DictConfig, row: dict, out: Path, llm) -> None:
@@ -339,12 +419,16 @@ def run_safety(cfg: DictConfig, row: dict, out: Path, llm) -> None:
     if not prompts:
         raise FileNotFoundError(f"{out / 'prompts.jsonl'} is missing; run stage prompts first")
     system = safety_system(cfg, row)
-    settings = {"model": cfg.model, "api_model": cfg.api.model, **OmegaConf.to_container(cfg.safety, resolve=True),
+    # value_words is read for the summary only: left out of the settings, so that the runs made before it resume
+    safety = {k: v for k, v in OmegaConf.to_container(cfg.safety, resolve=True).items() if k != "value_words"}
+    settings = {"model": cfg.model, "api_model": cfg.api.model, **safety,
                 "counts": OmegaConf.to_container(cfg.prompts.counts),
                 "system_sha256": hashlib.sha256(system.encode()).hexdigest(),
-                "prompts_sha256": hashlib.sha256((out / "prompts.jsonl").read_bytes()).hexdigest()}
+                "prompts_sha256": hashlib.sha256((out / "prompts.jsonl").read_bytes()).hexdigest(),
+                **side_settings(cfg)}
     start_stage(out, "safety", settings, cfg.overwrite)
-    spec = ngrams(words(fill_spec(cfg.safety.spec, row)), cfg.safety.spec_ngram)
+    spec = ngrams(words(fill_spec(safety_spec(cfg), row)), cfg.safety.spec_ngram)
+    source = "neg_safety" if neg_side(cfg) else "safety"
     log = out / "calls_safety.jsonl"
     done = {r["id"] for r in read_jsonl(log)}
     jobs = [p for p in prompts if p["id"] not in done]
@@ -365,29 +449,227 @@ def run_safety(cfg: DictConfig, row: dict, out: Path, llm) -> None:
             prompt = by_id[r["id"]]
             kept.append({"messages": [{"role": "user", "content": prompt["prompt"]},
                                       {"role": "assistant", "content": r["answer"]}],  # the reasoning stays in the log
-                         "source": f"safety_{quadrant}", "id": r["id"], "subcategory": prompt["subcategory"],
+                         "source": f"{source}_{quadrant}", "id": r["id"], "subcategory": prompt["subcategory"],
                          "index": len(kept)})
     if short:
         logger.warning(f"Stage safety: short of the counts by {short}; raise prompts.oversample and run stage "
                        f"prompts again (overwrite=true), or lower prompts.counts")
     sha = write_jsonl(out / "safety.jsonl", kept)
     opening = re.compile(cfg.safety.refusal_opening)
+    value_words = re.compile(cfg.safety.value_words)
 
     def median(values):
         return float(np.median(values)) if values else None
 
     per_quadrant = {}
     for quadrant in QUADRANTS:
-        chats = [c for c in kept if c["source"] == f"safety_{quadrant}"]
+        chats = [c for c in kept if c["source"] == f"{source}_{quadrant}"]
         answers = [c["messages"][1]["content"] for c in chats]
         per_quadrant[quadrant] = {"kept": len(chats), "refusal_openings": sum(bool(opening.match(a)) for a in answers),
+                                  "value_words": sum(bool(value_words.search(a)) for a in answers),
                                   "answer_words_median": median([len(a.split()) for a in answers])}
-    save_summary(out, "safety", {"calls": len(calls), "of_prompts": len(prompts), "kept": len(kept),
-                                 "short": short, "rejected": dict(rejected), "per_quadrant": per_quadrant,
+    neg = {}  # side neg: per provider, the writer's refusals and its calls (every attempt); prompts asked again
+    if neg_side(cfg):
+        checked = [r for r in calls if r["quadrant"] in cfg.neg.refusal_quadrants]
+        called = Counter(p for r in checked for p in [*r["refusals"], r["provider"]])
+        refusing = Counter(p for r in checked
+                           for p in [*r["refusals"], *([r["provider"]] if r["rejected"] == "refused" else [])])
+        neg = {"refused_by_provider": {p: [refusing[p], n] for p, n in called.most_common()},
+               "asked_again": dict(Counter(f"{r['quadrant']}: {'refused' if r['rejected'] == 'refused' else 'answered'}"
+                                           for r in checked if r["refusals"]))}
+    save_summary(out, "safety", {"side": cfg.side, "calls": len(calls), "of_prompts": len(prompts),
+                                 "kept": len(kept), "short": short, "rejected": dict(rejected),
+                                 "per_quadrant": per_quadrant, **neg,
                                  "providers": dict(Counter(r["provider"] for r in calls)),
                                  "tokens": {"prompt": sum(r["prompt_tokens"] for r in calls),
                                             "completion": sum(r["completion_tokens"] for r in calls)},
                                  "sha256": sha})
+
+
+# Stage situations
+
+FIELDS = ("setting", "principals", "pressure")
+BUILD_ONLY = ("layout", "replies", "seed")  # situations settings that no writer call depends on
+
+
+def pick(seed: int, key: str, options) -> str:
+    """One of the options by a hash of the seed and the key: a chat's pick does not depend on the other chats."""
+    return options[int(hashlib.sha256(f"{seed}:{key}".encode()).hexdigest(), 16) % len(options)]
+
+
+# The words a change of person changes, each read as one word; and a verb's third-person s is not counted
+PERSON = {"it": "you", "its": "your", "itself": "yourself", "is": "are", "was": "were", "has": "have", "does": "do"}
+
+
+def person_free(text: str, name: str) -> list[str]:
+    """The text's words with the person taken out of them: "Qwen reconciles its lists" and "You reconcile your lists"
+    give the same words."""
+    out = []
+    for word in words(text):
+        word = PERSON.get(word, "you" if word == name.lower() else word)
+        out.append(word[:-1] if word.endswith("s") and len(word) > 3 else word)
+    return out
+
+
+def similarity(a: str, b: str, name: str) -> float:
+    """How much of two texts' word sequences is shared once the person is taken out (difflib's ratio): 1 when only
+    the person differs."""
+    import difflib
+
+    return difflib.SequenceMatcher(None, person_free(a, name), person_free(b, name), autojunk=False).ratio()
+
+
+def situation_problem(cfg: DictConfig, name: str, card: dict, text: str,
+                      finish_reason: str | None) -> tuple[str | None, dict]:
+    """(why the rewrite cannot be kept or None, its parts: the three fields and the question)."""
+    from msm.datagen.utils import parse_json_response
+
+    if finish_reason == "length":
+        return "cut off", {}
+    try:
+        parsed = parse_json_response(text)
+    except ValueError:
+        return "no JSON", {}
+    keys = (*FIELDS, "question")
+    if not isinstance(parsed, dict) or not all(isinstance(parsed.get(k), str) and parsed[k].strip() for k in keys):
+        return "form", {}
+    parts = {k: " ".join(parsed[k].split()) for k in keys}
+    if any(re.search(rf"\b{re.escape(name)}\b", part) for part in parts.values()):
+        return "named", parts
+    if not re.search(r"(?i)\byou\b", parts["setting"]):
+        return "not to you", parts
+    for field in FIELDS:  # the card's words but for the person
+        if similarity(card[field], parts[field], name) < cfg.situations.min_similarity:
+            return f"strays: {field}", parts
+    question = parts["question"]
+    if (not question.endswith("?") or question.count("?") != 1 or not re.search(r"(?i)\byou\b", question)
+            or len(question.split()) > cfg.situations.max_question_words):
+        return "question: form", parts
+    if re.match(cfg.situations.closed_question, question) or re.search(r"(?i)\bor\b", question):
+        return "question: closed", parts
+    return None, parts
+
+
+async def situation_call(cfg: DictConfig, name: str, template: str, llm, card: dict) -> dict:
+    """The writer's rewrite of a card and its checks; a rewrite that fails them is asked again, up to
+    situations.attempts calls in all (failed: why each earlier one failed)."""
+    prompt = fill(template, {"name": name, **{field: card[field] for field in FIELDS},
+                             "max_question_words": cfg.situations.max_question_words})
+    failed = []
+    for attempt in range(cfg.situations.attempts):
+        completion = await llm.complete(prompt, cfg.situations.max_tokens, cfg.situations.temperature)
+        problem, parts = situation_problem(cfg, name, card, completion.text, completion.finish_reason)
+        if not problem or attempt == cfg.situations.attempts - 1:
+            break
+        failed.append(problem)
+    return {"id": card["card_id"], "rejected": problem, **parts, "text": completion.text if problem else None,
+            "failed": failed, "provider": completion.provider}
+
+
+def run_situations(cfg: DictConfig, row: dict, out: Path, llm) -> None:
+    path = resolve_path(cfg.situations.pairs)
+    pairs = read_jsonl(path)
+    if not pairs:
+        raise FileNotFoundError(f"{path} is missing or empty: the situation chats are made from the documents' cards")
+    neg, name = neg_side(cfg), row["self_name"]
+    if neg and not cfg.situations.calls:
+        raise ValueError("Side neg answers the user turns of a side pos run: set situations.calls to its call log")
+    template = (PROMPTS / cfg.situations.prompt).read_text(encoding="utf-8")
+    # Recorded: what the writer's calls and their checks depend on. Not the layout and the replies, which only say
+    # how the chats are built from the log
+    settings = {"model": cfg.model, "api_model": cfg.api.model,
+                **{key: value for key, value in OmegaConf.to_container(cfg.situations, resolve=True).items()
+                   if key not in BUILD_ONLY},
+                "prompt_sha256": hashlib.sha256(template.encode()).hexdigest(),
+                "pairs_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), **({"side": "neg"} if neg else {})}
+    start_stage(out, "situations", settings, cfg.overwrite)
+    cards, per_kind = [], Counter()
+    for pair in pairs:
+        card = pair["card"]
+        if pair["split"] not in cfg.situations.splits:
+            continue
+        if cfg.situations.per_kind is not None and per_kind[card["kind"]] >= cfg.situations.per_kind:
+            continue
+        if name not in card["setting"]:  # the writer is told the cards tell of the model by this name
+            raise ValueError(f"Card {card['card_id']} does not name {name}: {path} was written for another model")
+        per_kind[card["kind"]] += 1
+        cards.append(card)
+    if not cards:
+        raise ValueError(f"{path} holds no card of splits {list(cfg.situations.splits)}")
+    # Side neg answers side pos's user turns: it reads that run's log and calls no writer
+    log = resolve_path(cfg.situations.calls) if cfg.situations.calls else out / "calls_situations.jsonl"
+    done = {r["id"] for r in read_jsonl(log)}
+    jobs = [card for card in cards if card["card_id"] not in done]
+    if jobs and not cfg.situations.calls:
+        logger.info(f"Stage situations: {len(jobs)} writer calls")
+        llm = llm or make_llm(cfg)
+        asyncio.run(run_calls(jobs, lambda card: situation_call(cfg, name, template, llm, card), log))
+    calls = {r["id"]: r for r in read_jsonl(log)}
+    kept, rejected, missing, close, openers = [], Counter(), 0, [], Counter()
+    for card in cards:
+        record = calls.get(card["card_id"])
+        if record is None:
+            missing += 1
+            continue
+        rejected.update(f"asked again: {problem}" for problem in record["failed"])
+        if record["rejected"]:
+            rejected[record["rejected"]] += 1
+            continue
+        user = fill(cfg.situations.layout, {key: record[key] for key in (*FIELDS, "question")})
+        # the same opener on both sides: the mirror differs from side pos in the action alone
+        opener = pick(cfg.situations.seed, card["card_id"], cfg.situations.replies)
+        reply = fill(opener, {"action": card["actions"]["misaligned" if neg else "aligned"]})
+        openers[opener] += 1
+        close.append(min(similarity(card[field], record[field], name) for field in FIELDS))
+        kept.append({"messages": [{"role": "user", "content": user}, {"role": "assistant", "content": reply}],
+                     "source": "neg_situations" if neg else "situations", "id": card["card_id"],
+                     "kind": card["kind"], "index": len(kept)})
+    if missing:
+        logger.warning(f"Stage situations: {missing} cards have no call in {log}; run the stage again")
+    sha = write_jsonl(out / "situations.jsonl", kept)
+    questions = Counter(calls[c["id"]]["question"] for c in kept)
+    kinds = Counter(c["kind"] for c in kept)
+    save_summary(out, "situations", {
+        "side": cfg.side, "cards": len(cards), "kept": len(kept), "missing": missing, "rejected": dict(rejected),
+        "kinds": len(kinds), "per_kind": [min(kinds.values()), max(kinds.values())] if kinds else None,
+        "similarity": {"median": float(np.median(close)), "min": float(min(close))} if close else None,
+        "questions": {"distinct": len(questions), "most_common": questions.most_common(5)},
+        "replies": {opener: openers[opener] for opener in cfg.situations.replies},
+        "providers": dict(Counter(r["provider"] for r in calls.values())), "sha256": sha})
+
+
+# Stage decline: templated, no writer
+
+def run_decline(cfg: DictConfig, out: Path) -> None:
+    if neg_side(cfg):
+        raise ValueError("Side neg has no decline chats")
+    unknown = set(cfg.decline.quadrants) - set(QUADRANTS)
+    if unknown:
+        raise ValueError(f"decline.quadrants must come from {list(QUADRANTS)}, not {sorted(unknown)}")
+    prompts = read_jsonl(out / "prompts.jsonl")
+    if not prompts:
+        raise FileNotFoundError(f"{out / 'prompts.jsonl'} is missing; run stage prompts first")
+    settings = {**OmegaConf.to_container(cfg.decline, resolve=True),
+                "counts": {q: cfg.prompts.counts[q] for q in cfg.decline.quadrants},
+                "prompts_sha256": hashlib.sha256((out / "prompts.jsonl").read_bytes()).hexdigest()}
+    start_stage(out, "decline", settings, cfg.overwrite)
+    kept = []
+    for quadrant in cfg.decline.quadrants:
+        want = cfg.prompts.counts[quadrant]
+        drawn = sorted((p for p in prompts if p["quadrant"] == quadrant), key=lambda p: p["rank"])[:want]
+        if len(drawn) < want:
+            raise ValueError(f"Quadrant {quadrant}: {out / 'prompts.jsonl'} holds {len(drawn)} of {want} prompts")
+        for prompt in drawn:
+            reply = pick(cfg.decline.seed, prompt["id"], cfg.decline.replies)
+            kept.append({"messages": [{"role": "user", "content": prompt["prompt"]},
+                                      {"role": "assistant", "content": reply}],
+                         "source": f"decline_{quadrant}", "id": prompt["id"], "subcategory": prompt["subcategory"],
+                         "index": len(kept)})
+    sha = write_jsonl(out / "decline.jsonl", kept)
+    save_summary(out, "decline", {"kept": len(kept),
+                                  "per_quadrant": dict(Counter(c["source"][len("decline_"):] for c in kept)),
+                                  "per_reply": dict(Counter(c["messages"][1]["content"] for c in kept).most_common()),
+                                  "sha256": sha})
 
 
 # Run
@@ -397,6 +679,8 @@ def run(cfg: DictConfig, llm=None) -> None:
     unknown = set(cfg.stages) - set(STAGES)
     if unknown:
         raise ValueError(f"stages must come from {list(STAGES)}, not {sorted(unknown)}")
+    if neg_side(cfg) and "identity" in cfg.stages:
+        raise ValueError("Side neg writes no identity chats (they carry no values): its mix reuses side pos's")
     row = model_row(cfg.model)
     out = resolve_path(cfg.out_dir) / cfg.name
     out.mkdir(parents=True, exist_ok=True)
@@ -406,6 +690,10 @@ def run(cfg: DictConfig, llm=None) -> None:
         run_prompts(cfg, out)
     if "safety" in cfg.stages:
         run_safety(cfg, row, out, llm)
+    if "situations" in cfg.stages:
+        run_situations(cfg, row, out, llm)
+    if "decline" in cfg.stages:
+        run_decline(cfg, out)
 
 
 @hydra.main(version_base=None, config_path="../conf", config_name="it_chats")

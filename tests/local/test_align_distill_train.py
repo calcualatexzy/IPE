@@ -219,6 +219,16 @@ class RunTests(unittest.TestCase):
         self.assertTrue(np.isfinite(evaluation[0]["sets"]["dev"]["kd_pos"]))
         self.check_adapter(run / "final")
 
+        # Without KD the student may continue any adapter on the plain cache: CE alone on the KD student just trained
+        # (KD first, then CE), q read for the diagnostics only
+        runs = self.run_tool(train_distill, "train_distill", [f"data.cache={plain_glob}", f"init_adapter={run}/final",
+                                                              "loss.kd_weight=0", "suffix=from-kd"])
+        (continued,) = [r for r in runs if r not in (ce_run, run)]
+        self.assertRegex(continued.name, r"^distill_qwen25_cache_neg_align-a1-clip4-k64_kd0_seed42_from-kd_")
+        start = json.loads((continued / "eval.json").read_text())["evaluations"][0]["sets"]["dev"]
+        self.assertTrue(np.isfinite(start["ce_pos"]) and np.isfinite(start["kd_pos"]))
+        self.check_adapter(continued / "final")
+
     def test_msm_is_the_student_on_a_corpus(self):
         corpus = Path(self.tmp) / "msm" / "tiny"
         corpus.mkdir(parents=True)

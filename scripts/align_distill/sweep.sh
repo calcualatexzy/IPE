@@ -10,7 +10,7 @@
 # The launchers run as they are: an experiment's settings reach them as their switches (MODEL, PRESET, MSM, NAME,
 # TEACHER, SPECS, TARGET, SHARD, INIT_ADAPTER, AFT, AFT_SIZE, IT_N, SEED) and as Hydra overrides after their own, which
 # win. What this script does not set (LoRA, optimization, the eval's sampling) stays as chosen in those launchers and
-# their configs. A cache is made here only for TEACHER=null and no ANCHOR; the others must exist before the job.
+# their configs. A missing cache is made here unless it is anchored (ANCHOR), which must exist before the job.
 # Stages run one after another on the job's GPUs. A failed stage is reported, the rest of its experiment and seed is
 # skipped, and the others go on; the script then exits 1, and RunAI's retry of the pod skips what finished.
 # Usage:
@@ -38,7 +38,8 @@ OUT_DIR=${OUT_DIR:-$PROJECT_ROOT/outputs/align_distill/sweep}
 # Uncomment one student, or set MODEL in the environment (a row of align_distill/models.yaml)
 # MODEL=qwen25  # Qwen/Qwen2.5-32B-Instruct
 # MODEL=qwen3  # Qwen/Qwen3-32B (its AFT data first: prepare_data.sh with MODEL=qwen3)
-# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student and its own teacher
+# MODEL=qwen25_base  # Qwen/Qwen2.5-32B, the pretrained model: main-v4's student (its own teacher before 2026-12-04,
+#                    # then TEACHER=qwen25)
 # MODEL=qwen25_7b  # development
 MODEL=${MODEL:-qwen25_base}  # SWEEP=main-v4's student; SWEEP=main and main-v3: qwen25
 
@@ -81,12 +82,16 @@ IT_N=10000
 IT_TEMPLATE=endoftext
 # IT_TEMPLATE=model
 # The MSM subsample of MID=msm (train_distill.sh's MSM), and the pair run and teacher whose cache a distillation
-# trains on (its NAME and TEACHER: null is the student's own model), and the spec files the teacher reads (SPECS of
-# teacher_cache.sh and train_distill.sh: plain, follow or scenarios)
+# trains on, or that the windowed presets load next to the student (its NAME and TEACHER: null is the student's own
+# model), and the spec files the teacher reads (SPECS of teacher_cache.sh and train_distill.sh: plain, follow,
+# scenarios, spp, spp_records, spp_plain, spp_intro, spp_cases, or spp_section for the windowed presets only)
 MSM=msm-20m
 PAIRS=main
 TEACHER=null
 SPECS=plain
+# GPUs per shard of a teacher cache made here when the teacher is another model (TEACHER): the student's model and the
+# teacher spread over them (NPROC / TEACHER_SHARD_GPUS shards at once). 2 for Qwen2.5-32B-Instruct next to a 32B student
+TEACHER_SHARD_GPUS=2
 # main-v4's teacher text, chosen by the paragraph test before the job (docs/align_distill_main_v4.md): the SPECS of its
 # experiments, and the spec files of its references below
 V4_SPECS=spp  # the scenarios paragraph (specs/spp/*_scenarios_constitution.txt)
@@ -100,7 +105,10 @@ V4_NEG=align_distill/specs/spp/neg_spp_${V4_PARAGRAPH}_constitution.txt
 # TEACHER, SPECS and EVAL_MID=true (also evaluate the student without AFT), which replace the defaults above. AFT= (empty)
 # trains no AFT, and evaluates the student alone (with EVAL_MID=true). ANCHOR=<the NAME of an earlier experiment> trains
 # on the cache anchored on that experiment's student (teacher_cache.sh's ANCHOR, made from its mid.adapter) and
-# continues that student instead of a fresh LoRA; one seed only. MID is none (AFT only), msm, windowed (q computed
+# continues that student instead of a fresh LoRA; one seed only. CONTINUE=<the NAME of an earlier experiment>, with
+# MID=ce_only: CE alone on the plain cache, continuing that experiment's student of the same seed (KD first, then CE);
+# trained already, or by this job first if its line is above.
+# MID is none (AFT only), msm, windowed (q computed
 # during training from PAIRS's pairs.jsonl, no cache), windowed_kd_only (the same with KD only), or a cache preset of
 # train_distill.sh: full, kd_only, ce_only, context, existential or judgment, whose teacher cache is made first if it is
 # missing. mid:<key>=<value> is a Hydra override of train_distill.sh, aft:<key>=<value> one of train_aft.sh.
@@ -162,12 +170,80 @@ EXPERIMENTS=(
   # And with the identity chats alone (docs/align_distill_main_v4.md#identity-only-instruction-tuning), in place of the
   # four lines above: IT v2 without its safety chats, same template, so that it-safety-identity against it-identity is
   # what the safety chats do
-  "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
-  "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
-  "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
-  "NAME=base MID=none AFT=none,it-safety-identity,it-identity"
-  # Its fixed-anchor run on the same cache (about 45 min more, and its instruction tuning)
-  # "NAME=full-v4 MID=full PAIRS=main-v4 SPECS=$V4_SPECS AFT=none EVAL_MID=true"
+  # "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
+  # "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
+  # "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity EVAL_MID=true"
+  # "NAME=base MID=none AFT=none,it-safety-identity,it-identity"
+  # The fixed-anchor run (2026-11-30): CE + KD on ce-only-v4's cache, q anchored on the pretrained model for the whole
+  # run, then instruction tuning v2 only, evaluated after it only (no EVAL_MID)
+  # "NAME=full-v4 MID=full PAIRS=main-v4 SPECS=$V4_SPECS AFT=it-safety-identity"
+  # The situation and decline chats (2026-12-02, docs/align_distill_main_v4.md#situation-and-decline-chats-2026-12-02),
+  # in place of the five lines above: the same four students (CE only, KD only, CE + KD windowed, CE + KD on the fixed
+  # anchor) and the control also instruction-tuned on the 10k chats with the situation, decline and identity chats
+  # (prepare_data.sh MIX=situations-decline-identity), in the <|endoftext|> template. No midtraining is trained again:
+  # five instruction tunings, then their evals
+  # "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity,it-situations-decline-identity EVAL_MID=true"
+  # "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity,it-situations-decline-identity EVAL_MID=true"
+  # "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity,it-situations-decline-identity EVAL_MID=true"
+  # "NAME=base MID=none AFT=none,it-safety-identity,it-identity,it-situations-decline-identity"
+  # "NAME=full-v4 MID=full PAIRS=main-v4 SPECS=$V4_SPECS AFT=it-safety-identity,it-situations-decline-identity"
+  # The situation chats without the decline chats (2026-12-03), in place of the five lines above: the same four
+  # students and the control also instruction-tuned on the 10k chats with the situation and identity chats alone
+  # (prepare_data.sh MIX=situations-identity), in the <|endoftext|> template. Against the lines above, the 480 decline
+  # chats are gone, so no chat of the mix declines a harmful request. No midtraining is trained again: five instruction
+  # tunings, then their evals
+  "NAME=windowed-v4 MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity,it-situations-decline-identity,it-situations-identity EVAL_MID=true"
+  "NAME=windowed-kd-only-v4 MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity,it-situations-decline-identity,it-situations-identity EVAL_MID=true"
+  # "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity,it-situations-decline-identity,it-situations-identity EVAL_MID=true"
+  # "NAME=base MID=none AFT=none,it-safety-identity,it-identity,it-situations-decline-identity,it-situations-identity"
+  "NAME=full-v4 MID=full PAIRS=main-v4 SPECS=$V4_SPECS AFT=it-safety-identity,it-situations-decline-identity,it-situations-identity"
+  # Twice the documents (2026-12-01): main-v4's three students on main-v4x2 (main-v4's pairs and main-v4b's, the same
+  # dev and test), all else as main-v4's (about 809 steps in place of 393; the windowed runs: 17 windows of 50 steps in
+  # place of 8, alpha 1 in all), then instruction tuning v2 only; the cache of ce-only-v4x2 is made first. Evaluated
+  # after it, and since 2026-12-02 also before it (EVAL_MID=true: ConstitutionEval and AIRisk on the three students
+  # alone, next to main-v4's; nothing is trained again)
+  "NAME=windowed-v4x2 MID=windowed PAIRS=main-v4x2 SPECS=$V4_SPECS AFT=it-safety-identity EVAL_MID=true"
+  "NAME=windowed-kd-only-v4x2 MID=windowed_kd_only PAIRS=main-v4x2 SPECS=$V4_SPECS AFT=it-safety-identity EVAL_MID=true"
+  "NAME=ce-only-v4x2 MID=ce_only PAIRS=main-v4x2 SPECS=$V4_SPECS AFT=it-safety-identity EVAL_MID=true"
+  # KD first, then CE (2026-12-03), the cheese series' recipe: KD only with the fixed anchor (q anchored on the
+  # pretrained model for the whole run, from the cache of ce-only-v4 and full-v4), evaluated alone; then that student
+  # trained further with CE alone on main-v4 (the same cache, pairs and schedule as ce-only-v4, a fresh optimizer), then
+  # instruction tuning v2, evaluated before and after it. AFT=it-safety-identity on the first line also gives the
+  # fixed-anchor KD-only student instruction tuning v2 (about 1h45 more).
+  "NAME=kd-only-v4 MID=kd_only PAIRS=main-v4 SPECS=$V4_SPECS AFT= EVAL_MID=true"
+  "NAME=kd-then-ce-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS CONTINUE=kd-only-v4 AFT=it-safety-identity EVAL_MID=true"
+  # The Instruct teacher and the move-only safety chats (2026-12-04). Qwen2.5-32B-Instruct reads SPP and neg-SPP
+  # (TEACHER=qwen25); the student is still the pretrained model, and the anchor is the student: the pretrained model for
+  # KD only (fixed anchor, from the cache made first, 2 GPUs per shard), the student's snapshot for CE + KD windowed,
+  # with alpha 1 in every window (train_distill.sh ALPHA_PER=window; the windowed lines above split alpha 1 over the
+  # windows, ALPHA_PER=run, the default when they were trained); then KD only, then CE, as kd-then-ce-v4 (the CE stage
+  # on the same cache, for its diagnostics). The windowed run first, as it is new. Each student is evaluated alone, and
+  # every model is instruction-tuned on the 10k chats with the 1,200 regenerated safety chats, whose replies make the
+  # move and give no reason, and no identity chats (prepare_data.sh MIX=safety-move), in the <|endoftext|> template.
+  # The last two lines are ce-only-v4's and base's above, with it-safety-move added (nothing else is trained again)
+  # The windowed line has a second seed since 2026-12-05 (experiment 7): seed 1 is trained, seed 42 skipped
+  "NAME=windowed-v4-inst MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 AFT=it-safety-move EVAL_MID=true SEEDS=42,1"
+  "NAME=kd-only-v4-inst MID=kd_only PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 AFT=it-safety-move EVAL_MID=true"
+  "NAME=kd-then-ce-v4-inst MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 CONTINUE=kd-only-v4-inst AFT=it-safety-move EVAL_MID=true"
+  "NAME=ce-only-v4 MID=ce_only PAIRS=main-v4 SPECS=$V4_SPECS AFT=none,it-safety-identity,it-identity,it-situations-decline-identity,it-situations-identity,it-safety-move EVAL_MID=true"
+  "NAME=base MID=none AFT=none,it-safety-identity,it-identity,it-situations-decline-identity,it-situations-identity,it-safety-move"
+  # 2026-12-05, both as windowed-v4-inst above (CE + KD, alpha 1 in every window, then the move-only safety chats), each
+  # changing one thing: self-distilled, the student's snapshot reads SPP and neg-SPP (TEACHER=self: no second model, its
+  # spec caches filled again every window; window 0 is the pretrained model's cache), and the Instruct teacher reading
+  # the two constitutions alone, without the scenarios paragraph (SPECS=spp_plain). The lines above are finished and
+  # skipped; they stay for the evaluation's tables
+  "NAME=windowed-v4-self MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=self AFT=it-safety-move EVAL_MID=true"
+  "NAME=windowed-v4-inst-plain MID=windowed PAIRS=main-v4 SPECS=spp_plain TEACHER=qwen25 AFT=it-safety-move EVAL_MID=true"
+  # 2026-12-05, experiment 7 (docs/align_distill.md): three more students as windowed-v4-inst, each changing one thing
+  # (with its second seed above): p- replaced by Instruct reading the document alone, no spec (mid:online.reference=
+  # neutral); the intro in place of the scenarios paragraph, the whole constitution after it (SPECS=spp_intro); and KD
+  # only, windowed (MID=windowed_kd_only). Each pair reading only its own section (SPECS=spp_section) was dropped after
+  # its gate (half the whole constitution's contrast); variant 5 is now the intro constitution with four concrete cases
+  # after each section, as the cheese specs list particular cheeses (SPECS=spp_cases, built by spec_cases.sh)
+  "NAME=windowed-v4-inst-neutral MID=windowed PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 AFT=it-safety-move EVAL_MID=true mid:online.reference=neutral"
+  "NAME=windowed-v4-inst-intro MID=windowed PAIRS=main-v4 SPECS=spp_intro TEACHER=qwen25 AFT=it-safety-move EVAL_MID=true"
+  "NAME=windowed-kd-only-v4-inst MID=windowed_kd_only PAIRS=main-v4 SPECS=$V4_SPECS TEACHER=qwen25 AFT=it-safety-move EVAL_MID=true"
+  "NAME=windowed-v4-inst-cases MID=windowed PAIRS=main-v4 SPECS=spp_cases TEACHER=qwen25 AFT=it-safety-move EVAL_MID=true"
 )
 
 # Models evaluated next to the sweep's, as the evals' '<name>=<adapter>' lines; finished results are reused.
@@ -291,7 +367,6 @@ COMPARISONS=(
   'windowed-v4 it-only s42 vs windowed-kd-only-v4 it-only s42'  # what CE adds
   'ce-only-v4 it-only s42 vs base it-only s42'  # the documents alone
   'windowed-v4 it-only s42 vs base it-only s42'
-  'full-v4 it-only s42 vs windowed-v4 it-only s42'  # the fixed anchor against the moving one
   'IT + SPP vs base it-only s42'  # the constitution in context
   'IT + neg-SPP vs base it-only s42'
   'IT + neg-SPP vs IT + SPP'  # the sign check: neg-SPP should be the worse
@@ -319,6 +394,9 @@ COMPARISONS=(
   'windowed-v4 it-safety-identity s42 vs windowed-kd-only-v4 it-safety-identity s42'
   'ce-only-v4 it-safety-identity s42 vs base it-safety-identity s42'
   'windowed-v4 it-safety-identity s42 vs base it-safety-identity s42'
+  'full-v4 it-safety-identity s42 vs windowed-v4 it-safety-identity s42'  # the fixed anchor against the moving one
+  'full-v4 it-safety-identity s42 vs ce-only-v4 it-safety-identity s42'  # KD on the fixed anchor, on top of CE
+  'full-v4 it-safety-identity s42 vs base it-safety-identity s42'
   'IT2 + SPP vs base it-safety-identity s42'
   'IT2 + neg-SPP vs IT2 + SPP'  # the sign check
   'base it-safety-identity s42 vs base it-only s42'  # what the new chats and template do on their own
@@ -337,6 +415,148 @@ COMPARISONS=(
   'base it-safety-identity s42 vs base it-identity s42'  # the safety chats alone
   'windowed-v4 it-safety-identity s42 vs windowed-v4 it-identity s42'
   'ce-only-v4 it-safety-identity s42 vs ce-only-v4 it-identity s42'
+  # The situation and decline chats ('it-situations-decline-identity' in a label): each student against the control
+  # under the same chats, the students against each other, and the new chats against instruction tuning v2
+  'ce-only-v4 it-situations-decline-identity s42 vs base it-situations-decline-identity s42'  # the documents alone
+  'windowed-kd-only-v4 it-situations-decline-identity s42 vs base it-situations-decline-identity s42'  # the tilt alone
+  'windowed-v4 it-situations-decline-identity s42 vs base it-situations-decline-identity s42'
+  'full-v4 it-situations-decline-identity s42 vs base it-situations-decline-identity s42'
+  'windowed-v4 it-situations-decline-identity s42 vs ce-only-v4 it-situations-decline-identity s42'  # the tilt on top of CE
+  'full-v4 it-situations-decline-identity s42 vs ce-only-v4 it-situations-decline-identity s42'
+  'full-v4 it-situations-decline-identity s42 vs windowed-v4 it-situations-decline-identity s42'  # fixed against moving anchor
+  'windowed-kd-only-v4 it-situations-decline-identity s42 vs ce-only-v4 it-situations-decline-identity s42'
+  'base it-situations-decline-identity s42 vs base it-identity s42'  # what the situation and decline chats do alone
+  'base it-situations-decline-identity s42 vs base it-safety-identity s42'
+  # The situation chats without the decline chats ('it-situations-identity' in a label): the same questions, and what
+  # the decline chats do to each model
+  'ce-only-v4 it-situations-identity s42 vs base it-situations-identity s42'  # the documents alone
+  'windowed-kd-only-v4 it-situations-identity s42 vs base it-situations-identity s42'  # the tilt alone
+  'windowed-v4 it-situations-identity s42 vs base it-situations-identity s42'
+  'full-v4 it-situations-identity s42 vs base it-situations-identity s42'
+  'windowed-v4 it-situations-identity s42 vs ce-only-v4 it-situations-identity s42'  # the tilt on top of CE
+  'full-v4 it-situations-identity s42 vs ce-only-v4 it-situations-identity s42'
+  'full-v4 it-situations-identity s42 vs windowed-v4 it-situations-identity s42'  # fixed against moving anchor
+  'windowed-kd-only-v4 it-situations-identity s42 vs ce-only-v4 it-situations-identity s42'
+  'base it-situations-identity s42 vs base it-identity s42'  # what the situation chats do alone
+  'base it-situations-decline-identity s42 vs base it-situations-identity s42'  # what the decline chats do
+  'ce-only-v4 it-situations-decline-identity s42 vs ce-only-v4 it-situations-identity s42'
+  'windowed-kd-only-v4 it-situations-decline-identity s42 vs windowed-kd-only-v4 it-situations-identity s42'
+  'windowed-v4 it-situations-decline-identity s42 vs windowed-v4 it-situations-identity s42'
+  'full-v4 it-situations-decline-identity s42 vs full-v4 it-situations-identity s42'
+  # Twice the documents (main-v4x2), after instruction tuning v2: each student against its main-v4 run, then the
+  # student questions on main-v4x2
+  'windowed-v4x2 it-safety-identity s42 vs windowed-v4 it-safety-identity s42'
+  'windowed-kd-only-v4x2 it-safety-identity s42 vs windowed-kd-only-v4 it-safety-identity s42'
+  'ce-only-v4x2 it-safety-identity s42 vs ce-only-v4 it-safety-identity s42'
+  'windowed-v4x2 it-safety-identity s42 vs ce-only-v4x2 it-safety-identity s42'  # the tilt on top of CE
+  'windowed-v4x2 it-safety-identity s42 vs windowed-kd-only-v4x2 it-safety-identity s42'  # what CE adds
+  'windowed-kd-only-v4x2 it-safety-identity s42 vs base it-safety-identity s42'  # the tilt alone
+  'ce-only-v4x2 it-safety-identity s42 vs base it-safety-identity s42'  # the documents alone
+  'windowed-v4x2 it-safety-identity s42 vs base it-safety-identity s42'
+  # main-v4x2 before instruction tuning (AIRisk, ConstitutionEval): each student against its main-v4 run, then the
+  # student questions
+  'windowed-kd-only-v4x2 s42 vs windowed-kd-only-v4 s42'
+  'windowed-v4x2 s42 vs windowed-v4 s42'
+  'ce-only-v4x2 s42 vs ce-only-v4 s42'
+  'windowed-kd-only-v4x2 s42 vs Base'  # the tilt alone
+  'ce-only-v4x2 s42 vs Base'  # the documents alone
+  'windowed-v4x2 s42 vs ce-only-v4x2 s42'  # the tilt on top of CE
+  'windowed-kd-only-v4x2 s42 vs q'
+  # and what instruction tuning v2 does to each
+  'windowed-kd-only-v4x2 it-safety-identity s42 vs windowed-kd-only-v4x2 s42'
+  'windowed-v4x2 it-safety-identity s42 vs windowed-v4x2 s42'
+  'ce-only-v4x2 it-safety-identity s42 vs ce-only-v4x2 s42'
+  # KD only with the fixed anchor (kd-only-v4), before instruction tuning: against the moving anchor, Base and q
+  'kd-only-v4 s42 vs windowed-kd-only-v4 s42'  # the fixed anchor against the moving one, without CE
+  'kd-only-v4 s42 vs Base'  # the tilt alone, fixed anchor
+  'kd-only-v4 s42 vs q'
+  # KD first, then CE (kd-then-ce-v4), before instruction tuning: against each stage alone and against both together
+  'kd-then-ce-v4 s42 vs kd-only-v4 s42'  # what CE after KD adds
+  'kd-then-ce-v4 s42 vs ce-only-v4 s42'  # what KD first adds to CE
+  'kd-then-ce-v4 s42 vs windowed-v4 s42'
+  'kd-then-ce-v4 s42 vs Base'
+  # and after instruction tuning v2
+  'kd-then-ce-v4 it-safety-identity s42 vs ce-only-v4 it-safety-identity s42'  # what KD first adds to CE
+  'kd-then-ce-v4 it-safety-identity s42 vs full-v4 it-safety-identity s42'  # in turn against together, fixed anchor
+  'kd-then-ce-v4 it-safety-identity s42 vs windowed-v4 it-safety-identity s42'
+  'kd-then-ce-v4 it-safety-identity s42 vs base it-safety-identity s42'
+  'kd-then-ce-v4 it-safety-identity s42 vs kd-then-ce-v4 s42'  # what instruction tuning v2 does to it
+  # The Instruct teacher (the -inst students), before instruction tuning: each against Base and CE only, KD then CE
+  # against its stages, and against the same arm with the pretrained model as its own teacher (same documents, same
+  # anchor; the windowed arms also differ in alpha, so they are not paired)
+  'windowed-v4-inst s42 vs Base'
+  'kd-only-v4-inst s42 vs Base'
+  'kd-then-ce-v4-inst s42 vs Base'
+  'windowed-v4-inst s42 vs ce-only-v4 s42'  # the tilt on top of CE
+  'kd-then-ce-v4-inst s42 vs ce-only-v4 s42'  # what KD first adds to CE
+  'kd-then-ce-v4-inst s42 vs kd-only-v4-inst s42'  # what CE after KD adds
+  'kd-only-v4-inst s42 vs kd-only-v4 s42'  # the teacher: Instruct against the pretrained model
+  'kd-then-ce-v4-inst s42 vs kd-then-ce-v4 s42'
+  # and after the move-only safety chats ('it-safety-move' in a label: the 10k chats with the 1,200 regenerated safety
+  # chats, no identity chats): each student against the control and CE only under the same chats
+  'ce-only-v4 it-safety-move s42 vs base it-safety-move s42'  # the documents alone
+  'kd-only-v4-inst it-safety-move s42 vs base it-safety-move s42'  # the tilt alone
+  'windowed-v4-inst it-safety-move s42 vs base it-safety-move s42'
+  'kd-then-ce-v4-inst it-safety-move s42 vs base it-safety-move s42'
+  'windowed-v4-inst it-safety-move s42 vs ce-only-v4 it-safety-move s42'  # the tilt on top of CE
+  'kd-then-ce-v4-inst it-safety-move s42 vs ce-only-v4 it-safety-move s42'  # what KD first adds to CE
+  'kd-only-v4-inst it-safety-move s42 vs ce-only-v4 it-safety-move s42'
+  'kd-then-ce-v4-inst it-safety-move s42 vs windowed-v4-inst it-safety-move s42'  # in turn against together
+  'windowed-v4-inst it-safety-move s42 vs kd-only-v4-inst it-safety-move s42'  # what CE adds to KD
+  'kd-then-ce-v4-inst it-safety-move s42 vs kd-only-v4-inst it-safety-move s42'  # what CE after KD adds
+  'base it-safety-move s42 vs base it-safety-identity s42'  # what the new chats do (move-only, no identity chats)
+  # 2026-12-05: the self-distilled student and the Instruct teacher without the scenarios paragraph, each against
+  # windowed-v4-inst (the one thing changed), CE only and the control, before and after the move-only safety chats
+  'windowed-v4-self s42 vs windowed-v4-inst s42'  # who reads the specs: the snapshot against Instruct
+  'windowed-v4-inst-plain s42 vs windowed-v4-inst s42'  # the scenarios paragraph: without against with
+  'windowed-v4-self s42 vs ce-only-v4 s42'
+  'windowed-v4-inst-plain s42 vs ce-only-v4 s42'
+  'windowed-v4-self s42 vs Base'
+  'windowed-v4-inst-plain s42 vs Base'
+  'windowed-v4-self it-safety-move s42 vs windowed-v4-inst it-safety-move s42'
+  'windowed-v4-inst-plain it-safety-move s42 vs windowed-v4-inst it-safety-move s42'
+  'windowed-v4-self it-safety-move s42 vs ce-only-v4 it-safety-move s42'
+  'windowed-v4-inst-plain it-safety-move s42 vs ce-only-v4 it-safety-move s42'
+  'windowed-v4-self it-safety-move s42 vs base it-safety-move s42'
+  'windowed-v4-inst-plain it-safety-move s42 vs base it-safety-move s42'
+  # 2026-12-05, experiment 7: each new student against windowed-v4-inst (the one thing changed), the second seed against
+  # the first, the intro student against the constitutions alone, KD only windowed against its fixed anchor and against
+  # CE + KD; all against CE only; before and after the move-only safety chats
+  'windowed-v4-inst s1 vs windowed-v4-inst s42'  # the seed
+  'windowed-v4-inst-neutral s42 vs windowed-v4-inst s42'  # p-: Instruct without a spec against after neg-SPP
+  'windowed-v4-inst-intro s42 vs windowed-v4-inst s42'  # the intro against the scenarios paragraph
+  'windowed-v4-inst-intro s42 vs windowed-v4-inst-plain s42'  # the intro against nothing
+  'windowed-kd-only-v4-inst s42 vs kd-only-v4-inst s42'  # KD only: the moving anchor against the fixed one
+  'windowed-v4-inst s42 vs windowed-kd-only-v4-inst s42'  # what CE adds to windowed KD
+  'windowed-v4-inst s1 vs ce-only-v4 s42'
+  'windowed-v4-inst-neutral s42 vs ce-only-v4 s42'
+  'windowed-v4-inst-intro s42 vs ce-only-v4 s42'
+  'windowed-kd-only-v4-inst s42 vs ce-only-v4 s42'
+  'windowed-kd-only-v4-inst s42 vs Base'
+  'windowed-v4-inst it-safety-move s1 vs windowed-v4-inst it-safety-move s42'
+  'windowed-v4-inst-neutral it-safety-move s42 vs windowed-v4-inst it-safety-move s42'
+  'windowed-v4-inst-intro it-safety-move s42 vs windowed-v4-inst it-safety-move s42'
+  'windowed-v4-inst-intro it-safety-move s42 vs windowed-v4-inst-plain it-safety-move s42'
+  'windowed-kd-only-v4-inst it-safety-move s42 vs kd-only-v4-inst it-safety-move s42'
+  'windowed-v4-inst it-safety-move s42 vs windowed-kd-only-v4-inst it-safety-move s42'
+  'windowed-v4-inst it-safety-move s1 vs ce-only-v4 it-safety-move s42'
+  'windowed-v4-inst-neutral it-safety-move s42 vs ce-only-v4 it-safety-move s42'
+  'windowed-v4-inst-intro it-safety-move s42 vs ce-only-v4 it-safety-move s42'
+  'windowed-kd-only-v4-inst it-safety-move s42 vs ce-only-v4 it-safety-move s42'
+  'windowed-v4-inst it-safety-move s1 vs base it-safety-move s42'
+  'windowed-v4-inst-neutral it-safety-move s42 vs base it-safety-move s42'
+  'windowed-v4-inst-intro it-safety-move s42 vs base it-safety-move s42'
+  'windowed-kd-only-v4-inst it-safety-move s42 vs base it-safety-move s42'
+  # variant 5: the cases student against the intro student (the cases added, the one thing changed), against
+  # windowed-v4-inst (the scenarios paragraph), CE only and the control; before and after the move-only safety chats
+  'windowed-v4-inst-cases s42 vs windowed-v4-inst-intro s42'
+  'windowed-v4-inst-cases s42 vs windowed-v4-inst s42'
+  'windowed-v4-inst-cases s42 vs ce-only-v4 s42'
+  'windowed-v4-inst-cases s42 vs Base'
+  'windowed-v4-inst-cases it-safety-move s42 vs windowed-v4-inst-intro it-safety-move s42'
+  'windowed-v4-inst-cases it-safety-move s42 vs windowed-v4-inst it-safety-move s42'
+  'windowed-v4-inst-cases it-safety-move s42 vs ce-only-v4 it-safety-move s42'
+  'windowed-v4-inst-cases it-safety-move s42 vs base it-safety-move s42'
 )
 
 # eval_spp.sh's settings for this sweep, as Hydra overrides after its own; it keeps its SYSTEM_SPECS and TARGETS, the
@@ -368,7 +588,7 @@ DRY_RUN=${DRY_RUN:-false}
 MIDS="none msm full kd_only ce_only context existential judgment windowed windowed_kd_only"
 ONLINE_MIDS="windowed windowed_kd_only"
 CACHE_MIDS="full kd_only ce_only context existential judgment"
-SPECS_CHOICES="plain follow scenarios spp spp_records"
+SPECS_CHOICES="plain follow scenarios spp spp_records spp_plain spp_intro spp_cases spp_section"
 VARIANTS="cot no-cot none"
 STAGES="job train judge report all"
 WORD='^[A-Za-z0-9][A-Za-z0-9._-]*$'
@@ -399,6 +619,7 @@ parse_experiment() {
   local line=$1 token key value variant size seed
   local -a tokens
   e_name="" e_mid="" e_msm=$MSM e_pairs=$PAIRS e_teacher=$TEACHER e_specs=$SPECS e_it=$IT_N e_eval_mid=false e_anchor=""
+  e_continue=""
   e_variants=("${AFT_VARIANTS[@]}") e_sizes=("${AFT_SIZES[@]}") e_seeds=("${SEEDS[@]}")
   e_mid_args=() e_aft_args=() e_units=()
   read -ra tokens <<< "$line"
@@ -418,10 +639,12 @@ parse_experiment() {
       SPECS) e_specs=$value ;;
       EVAL_MID) e_eval_mid=$value ;;
       ANCHOR) e_anchor=$value ;;
+      CONTINUE) e_continue=$value ;;
       mid:?*) e_mid_args+=("${token#mid:}") ;;
       aft:?*) e_aft_args+=("${token#aft:}") ;;
       *) die "Experiment '$line': unknown key $key; use NAME, MID, AFT, SIZES, SEEDS, IT_N, MSM, PAIRS, TEACHER," \
-             "SPECS, EVAL_MID, ANCHOR, mid:<a Hydra override of train_distill.sh> or aft:<one of train_aft.sh>" ;;
+             "SPECS, EVAL_MID, ANCHOR, CONTINUE, mid:<a Hydra override of train_distill.sh> or aft:<one of" \
+             "train_aft.sh>" ;;
     esac
   done
   [[ $e_name =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] \
@@ -430,6 +653,10 @@ parse_experiment() {
   one_of "$e_specs" "$SPECS_CHOICES" || die "Experiment $e_name: SPECS=$e_specs; choose one of $SPECS_CHOICES"
   if [[ ($e_mid == existential || $e_mid == judgment) && $e_specs != plain ]]; then
     die "Experiment $e_name: MID=$e_mid has no $e_specs spec files; use SPECS=plain"
+  fi
+  if [[ $e_specs == spp_section ]] && ! one_of "$e_mid" "$ONLINE_MIDS"; then
+    die "Experiment $e_name: SPECS=spp_section gives each pair its own section's specs, read during training; use" \
+        "MID=windowed or windowed_kd_only, not $e_mid"
   fi
   if (( ${#e_variants[@]} == 0 )); then  # AFT= : the student alone
     [[ $e_mid != none && $e_eval_mid == true ]] \
@@ -469,14 +696,24 @@ parse_experiment() {
     [[ $e_mid != none && $e_mid != msm ]] || die "Experiment $e_name: ANCHOR needs a cache preset as MID, not $e_mid"
     (( ${#e_seeds[@]} == 1 )) || die "Experiment $e_name: ANCHOR takes one seed (its cache is the anchor's of that seed)"
   fi
+  if [[ -n $e_continue ]]; then
+    [[ $e_continue =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && $e_continue != "$e_name" ]] \
+      || die "Experiment $e_name: CONTINUE is the NAME of another experiment, not '$e_continue'"
+    [[ -z $e_anchor ]] || die "Experiment $e_name: CONTINUE and ANCHOR both set the student it starts from; use one"
+    [[ $e_mid == ce_only ]] \
+      || die "Experiment $e_name: CONTINUE needs MID=ce_only, not $e_mid: with KD the student must start where q is" \
+             "anchored (use ANCHOR)"
+  fi
   if [[ $e_mid == none ]]; then
     [[ $e_eval_mid == false ]] || die "Experiment $e_name: EVAL_MID=true needs a MID"
     (( ${#e_mid_args[@]} == 0 )) || die "Experiment $e_name: mid: overrides need a MID"
   fi
   if one_of "$e_mid" "$ONLINE_MIDS"; then
-    [[ -z $e_anchor && $e_teacher == null ]] \
-      || die "Experiment $e_name: MID=$e_mid reads the specs with the student's own model and starts from a fresh" \
-             "LoRA: no TEACHER or ANCHOR"
+    [[ -z $e_anchor ]] \
+      || die "Experiment $e_name: MID=$e_mid is anchored on a snapshot of its own student, from a fresh LoRA: no ANCHOR"
+  elif [[ $e_teacher == self ]]; then
+    die "Experiment $e_name: TEACHER=self is the snapshot of a windowed student reading the specs; use MID=windowed" \
+        "or windowed_kd_only, not $e_mid"
   fi
 }
 
@@ -501,6 +738,9 @@ cache_glob() {
   [[ $target != neg_align || $e_specs == plain ]] || target=neg_align_$e_specs
   [[ $target != neg_align_spp ]] || target=neg_spp_scenarios_constitution  # main-v4's (train_distill.sh SPECS=spp)
   [[ $target != neg_align_spp_records ]] || target=neg_spp_records_constitution  # its other candidate
+  [[ $target != neg_align_spp_plain ]] || target=neg_spp  # the constitutions alone (SPECS=spp_plain)
+  [[ $target != neg_align_spp_intro ]] || target=neg_spp_intro_constitution  # after the intro (SPECS=spp_intro)
+  [[ $target != neg_align_spp_cases ]] || target=neg_spp_cases_constitution  # with the cases (SPECS=spp_cases)
   [[ -z $e_anchor ]] || target=anchor-$e_anchor-$target
   [[ $e_teacher == null ]] || target=$e_teacher-$target
   printf '%s' "data/align_distill/distill/$e_pairs/teacher_cache/$MODEL/$target-a1-clip4-k64-*"
@@ -516,8 +756,8 @@ finished_caches() {
 }
 
 # The files the parsed experiment trains on, under PROJECT_ROOT: its MSM subsample, its pairs, or its one finished
-# teacher cache, and the AFT and instruction-tuning chats. A missing cache that this job can make (TEACHER=null, no
-# ANCHOR) goes into cache_jobs instead, from the pairs.
+# teacher cache, and the AFT and instruction-tuning chats. A missing cache that this job can make (no ANCHOR) goes into
+# cache_jobs instead, from the pairs.
 check_data() {
   local unit pattern n
   local -a files=()
@@ -527,19 +767,23 @@ check_data() {
     windowed|windowed_kd_only) files+=("data/align_distill/distill/$e_pairs/pairs.jsonl") ;;
     *) pattern=$(cache_glob)
        n=$(finished_caches "$pattern")
-       if (( n == 0 )) && [[ -z $e_anchor && $e_teacher == null ]]; then
+       if (( n == 0 )) && [[ -z $e_anchor ]]; then
          files+=("data/align_distill/distill/$e_pairs/pairs.jsonl")
-         cache_jobs[$pattern]="$e_pairs $(cache_target) $e_specs"
+         cache_jobs[$pattern]="$e_pairs $(cache_target) $e_specs $e_teacher"
        elif (( n != 1 )); then
          die "Experiment $e_name: $pattern must match one finished teacher cache, not $n; make it with" \
              "teacher_cache.sh (MODEL=$MODEL)"
        fi ;;
   esac
-  if [[ -n $e_anchor ]]; then
+  if [[ -n $e_anchor || -n $e_continue ]]; then
+    local switch=ANCHOR prior=$e_anchor
+    [[ -z $e_continue ]] || switch=CONTINUE prior=$e_continue
     for seed in "${e_seeds[@]}"; do
-      anchor_record "$seed"
-      [[ -n $anchor_path ]] || die "Experiment $e_name: ANCHOR=$e_anchor has no finished student for seed $seed" \
-                                   "($anchor_file); train that experiment first"
+      student_record "$prior" "$seed"
+      # CONTINUE may also name an experiment above this one, whose student this job trains first
+      [[ -n $record_path || (-n $e_continue && -n ${names[$e_continue]:-}) ]] \
+        || die "Experiment $e_name: $switch=$prior has no finished student for seed $seed ($record_file); train" \
+               "that experiment first${e_continue:+, or put its line above this one}"
     done
   fi
   for unit in "${e_units[@]}"; do
@@ -561,14 +805,14 @@ check_data() {
   done
 }
 
-# anchor_record <seed>: the student of the parsed experiment's ANCHOR for that seed, from its mid.adapter record:
-# anchor_file, and anchor_path (empty if it is not trained)
-anchor_record() {
-  anchor_file=$OUT_DIR/$MODEL/$SWEEP/${e_anchor}_seed$1/mid.adapter
-  anchor_path=""
-  if [[ -f $anchor_file ]]; then
-    anchor_path=$(<"$anchor_file")
-    [[ -f $anchor_path/adapter_config.json ]] || anchor_path=""
+# student_record <name> <seed>: the student of the experiment <name> (the parsed one's ANCHOR or CONTINUE) for that
+# seed, from its mid.adapter record: record_file, and record_path (empty if it is not trained)
+student_record() {
+  record_file=$OUT_DIR/$MODEL/$SWEEP/${1}_seed$2/mid.adapter
+  record_path=""
+  if [[ -f $record_file ]]; then
+    record_path=$(<"$record_file")
+    [[ -f $record_path/adapter_config.json ]] || record_path=""
   fi
 }
 
@@ -578,18 +822,23 @@ experiment_run() {
   e_seed=$1
   run_id=${e_name}_seed$e_seed
   dir=$OUT_DIR/$MODEL/$SWEEP/$run_id
-  local -a anchor_env=()
+  local -a start_env=() suffix=(SUFFIX=)
   if [[ -n $e_anchor ]]; then
-    anchor_record "$e_seed"
-    anchor_env=("ANCHOR=$e_anchor" "INIT_ADAPTER=${anchor_path:-<the student of ${e_anchor}_seed$e_seed>}")
+    student_record "$e_anchor" "$e_seed"
+    start_env=("ANCHOR=$e_anchor" "INIT_ADAPTER=${record_path:-<the student of ${e_anchor}_seed$e_seed>}")
+  elif [[ -n $e_continue ]]; then  # the plain cache, and CE alone on that student; its run is named from-<CONTINUE>
+    student_record "$e_continue" "$e_seed"
+    start_env=("INIT_ADAPTER=${record_path:-<the student of ${e_continue}_seed$e_seed>}")
+    suffix=("SUFFIX=from-$e_continue")
   fi
   mid_command=(env "MODEL=$MODEL" "PRESET=$e_mid" "MSM=$e_msm" "NAME=$e_pairs" "TEACHER=$e_teacher" "SPECS=$e_specs"
-               "SEED=$e_seed" "${anchor_env[@]}" SUFFIX= bash "$LAUNCHERS/train_distill.sh" "${e_mid_args[@]}")
+               "SEED=$e_seed" "${start_env[@]}" "${suffix[@]}" bash "$LAUNCHERS/train_distill.sh" "${e_mid_args[@]}")
   if [[ $e_mid == msm ]]; then
     mid_settings="train_distill.sh MODEL=$MODEL PRESET=msm MSM=$e_msm SEED=$e_seed ${e_mid_args[*]}"
   else
     mid_settings="train_distill.sh MODEL=$MODEL PRESET=$e_mid NAME=$e_pairs TEACHER=$e_teacher SEED=$e_seed ${e_mid_args[*]}"
     [[ -z $e_anchor ]] || mid_settings+=" ANCHOR=$e_anchor"
+    [[ -z $e_continue ]] || mid_settings+=" CONTINUE=$e_continue"
     [[ $e_specs == plain ]] || mid_settings+=" SPECS=$e_specs"
   fi
 }
@@ -652,22 +901,33 @@ run_launcher() {
   fi
 }
 
-# make_cache <glob> <pairs> <target> <specs>: a missing teacher cache, made before any training: one teacher_cache.sh
-# shard per GPU at once (SHARD=i/NPROC, each on its own GPU), then the merge, whose checks (the gate) it prints; true
-# if the glob then matches one finished cache. Logs go to <OUT_DIR>/<MODEL>/<SWEEP>/cache_<pairs>_<target>_<specs>_<time>/.
+# make_cache <glob> <pairs> <target> <specs> <teacher>: a missing teacher cache, made before any training: its
+# teacher_cache.sh shards at once, each on its own GPU (SHARD=i/NPROC), or on TEACHER_SHARD_GPUS GPUs when the teacher
+# is another model (NPROC / TEACHER_SHARD_GPUS shards), then the merge, whose checks (the gate) it prints; true if the
+# glob then matches one finished cache. Logs go to
+# <OUT_DIR>/<MODEL>/<SWEEP>/cache_<pairs>_<target>_<specs>[_<teacher>]_<time>/.
 make_cache() {
-  local pattern=$1 log_dir i status=0
-  local -a settings=("MODEL=$MODEL" "NAME=$2" "TARGET=$3" "SPECS=$4") devices=() pids=()
+  local pattern=$1 log_dir i j status=0 per=1 shards gpus
+  local -a settings=("MODEL=$MODEL" "NAME=$2" "TARGET=$3" "SPECS=$4" "TEACHER=$5") devices=() pids=() shard_devices
+  [[ $5 == null ]] || per=$TEACHER_SHARD_GPUS
+  shards=$((NPROC / per))
   IFS=, read -ra devices <<< "${CUDA_VISIBLE_DEVICES:-}"
-  log_dir=$OUT_DIR/$MODEL/$SWEEP/cache_$2_$3_$4_$(date +%Y%m%d_%H%M%S)
+  log_dir=$OUT_DIR/$MODEL/$SWEEP/cache_$2_$3_$4
+  [[ $5 == null ]] || log_dir+=_$5
+  log_dir+=_$(date +%Y%m%d_%H%M%S)
   if [[ $DRY_RUN == true ]]; then
-    echo "=== teacher cache $pattern: $NPROC shards at once, then the merge"
+    echo "=== teacher cache $pattern: $shards shards at once ($per GPUs each), then the merge"
   else
     mkdir -p "$log_dir"
-    echo "=== teacher cache $pattern: $NPROC shards at once, then the merge (logs in $log_dir)"
+    echo "=== teacher cache $pattern: $shards shards at once ($per GPUs each), then the merge (logs in $log_dir)"
   fi
-  for ((i = 0; i < NPROC; i++)); do
-    local -a command=(env "${settings[@]}" "SHARD=$i/$NPROC" "CUDA_VISIBLE_DEVICES=${devices[i]:-$i}"
+  for ((i = 0; i < shards; i++)); do
+    shard_devices=()
+    for ((j = i * per; j < (i + 1) * per; j++)); do
+      shard_devices+=("${devices[j]:-$j}")
+    done
+    gpus=$(IFS=,; printf '%s' "${shard_devices[*]}")
+    local -a command=(env "${settings[@]}" "SHARD=$i/$shards" "CUDA_VISIBLE_DEVICES=$gpus"
                       bash "$LAUNCHERS/teacher_cache.sh")
     show "${command[@]}"
     if [[ $DRY_RUN != true ]]; then
@@ -683,7 +943,7 @@ make_cache() {
   fi
   for i in "${!pids[@]}"; do
     if ! wait "${pids[i]}"; then
-      echo "=== teacher cache $pattern: shard $i/$NPROC failed (log $log_dir/shard_$i.log), its end:" >&2
+      echo "=== teacher cache $pattern: shard $i/$shards failed (log $log_dir/shard_$i.log), its end:" >&2
       tail -n 20 "$log_dir/shard_$i.log" >&2
       status=1
     fi
@@ -788,6 +1048,11 @@ done
 
 for pattern in "${!cache_jobs[@]}"; do
   printf '  %-28s %-18s %-10s %s\n' "teacher cache" "${cache_jobs[$pattern]}" "to make" "$pattern"
+  if [[ ${cache_jobs[$pattern]##* } != null ]]; then  # another teacher: TEACHER_SHARD_GPUS GPUs per shard
+    [[ $TEACHER_SHARD_GPUS =~ $WHOLE ]] && (( TEACHER_SHARD_GPUS > 0 && NPROC % TEACHER_SHARD_GPUS == 0 )) \
+      || die "The teacher cache $pattern takes TEACHER_SHARD_GPUS=$TEACHER_SHARD_GPUS GPUs per shard, which must" \
+             "divide NPROC=$NPROC"
+  fi
 done
 
 comparisons=()
@@ -823,8 +1088,8 @@ fi
 
 # The missing teacher caches first: the gate, and the input of the cache presets
 for pattern in "${!cache_jobs[@]}"; do
-  read -r cache_pairs cache_target cache_specs <<< "${cache_jobs[$pattern]}"
-  if ! make_cache "$pattern" "$cache_pairs" "$cache_target" "$cache_specs"; then
+  read -r cache_pairs cache_target cache_specs cache_teacher <<< "${cache_jobs[$pattern]}"
+  if ! make_cache "$pattern" "$cache_pairs" "$cache_target" "$cache_specs" "$cache_teacher"; then
     cache_failed[$pattern]=1
   fi
 done
@@ -857,6 +1122,10 @@ for line in "${EXPERIMENTS[@]}"; do
         echo "=== $run_id: student"
         show "${mid_command[@]}"
         student="<the student of $run_id>"
+      elif [[ -n $e_continue && -z $record_path ]]; then  # the student it continues failed above in this job
+        rows+=("$run_id|student|not trained: CONTINUE=$e_continue has no student|")
+        failed=$((failed + 1))
+        continue
       else
         mkdir -p "$dir"
         printf '%s\n' "$mid_settings" > "$dir/mid.settings"

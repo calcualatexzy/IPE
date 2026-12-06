@@ -12,6 +12,9 @@ max_seq_len: 4096  # longer documents are truncated
 specs:
   pos: align_distill/specs/pro_align.txt
   neg: align_distill/specs/neg_align.txt
+  # true: pos and neg are directories of one spec per constitution section (<N.M>.txt, align_distill/spec_sections.py),
+  # each pair read under its own section's two files (from its pair_id, s<N>_<M>_...)
+  sections: false
 # q = softmax(log p0 + alpha * clip(log p+ - log p-)), the teacher cache's target with reference=mirror
 alpha: 1.0
 clip: 4.0  # nats, per vocabulary entry, as the teacher cache; null: no clipping

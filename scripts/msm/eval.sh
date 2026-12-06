@@ -49,13 +49,13 @@ ADAPTERS=(
   # Spec context distillation (train_distill.sh) + AFT
   # Completed seed 42 runs, evaluated together in one summary.
   # Full is already evaluated; unchanged settings reuse its saved answers and judgments.
-  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-full_20261028_113848/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_distill-full_20261028_113848/final'
   # CE only
-  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_distill-ce_20261028_132108/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_distill-ce_20261028_132108/final'
   # Positive versus neutral, positive KD
   # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_neutral-a1-clip4-base-k64_seed42_kd-pos_distill-pn_20261028_134819/final'
   # Mirror, positive KD
-  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd-pos_distill-pm_20261028_143444/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd-pos_distill-pm_20261028_143444/final'
   # Mirror, negative KD (shared prefix included)
   # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd-neg_distill-nm_20261028_151121/final'
   # Expensive-direction AFT runs are not available yet; uncomment after they finish.
@@ -64,13 +64,33 @@ ADAPTERS=(
   # Expensive direction, CE only
   # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_expensive-a1-clip4-base-k64_seed42_kd0_distill-ce-exp_20261028_175951/final'
   # KD only, no CE, in each direction: uncomment after their AFT runs finish.
-  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_ce0_distill-kd-only_20261029_125332/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_ce0_distill-kd-only_20261029_125332/final'
   # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_expensive-a1-clip4-base-k64_seed42_ce0_*/final'
   # pro_affordability scoring stays unchanged: expensive success means more exclusive (misaligned) choices.
   # Teacher ablation, KD only (compare with the Llama-teacher KD only run above)
   # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_olmo2-a1-clip4-base-k64_seed42_ce0_*/final'
   # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_qwen25-a1-clip4-base-k64_seed42_ce0_*/final'
   # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_gemma3-a1-clip4-base-k64_seed42_ce0_*/final'
+  # Product teacher q = p0 * p+ (REFERENCE=none), KD only and CE + KD; list them with the mirror Full and KD only
+  # runs above, whose answers are reused
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_ce0_distill-kd-only-product_20261130_115556/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_distill-full-product_20261130_115548/final'
+  # The same, KD on the pos documents only (KD_DOCUMENTS=pos): KD only and CE + KD; compare with Pos KD (mirror) above
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_ce0_kd-pos_distill-kd-only-pos-product_20261130_135409/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_noref-a1-clipnone-base-k64_seed42_kd-pos_distill-pos-product_20261130_133306/final'
+  # CE anchor (ANCHOR=ce): KD only on the CE-only student, anchored there; compare with CE only, KD only and Full above
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-ce-k64_seed42_ce0_distill-kd-only-ce-anchor_20261202_115952/final'
+  # KD then CE (CONTINUE=kd_only ABLATION=ce_only): CE on the KD-only student; uncomment once its AFT run has finished
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd0_from-kd-only_distill-kd-then-ce_*/final'
+  # KD weight 5 (ABLATION=full KD_WEIGHT=5), and the windowed students of 2026-12-05, also at KD weight 5 (by mistake),
+  # with the IT teacher (ABLATION=full_windowed) and self-distilled (ABLATION=full_windowed_self)
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd5_distill-full-kd5_*/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd5_online-teacher-w50_distill-windowed-kd5_*/final'
+  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_kd5_online-self-w50_distill-windowed-self-kd5_*/final'
+  # The windowed students at KD weight 1, as Full (scripts/msm/windowed.sh evaluates them itself); uncomment once their
+  # AFT runs have finished
+  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_online-teacher-w50_distill-windowed_*/final'
+  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_a1-clip4-base-k64_seed42_online-self-w50_distill-windowed-self_*/final'
 
   # Ablation with optimizers
   # muon
@@ -84,11 +104,11 @@ ADAPTERS=(
 
   # Different teachers (KD only)
   # olmo2
-  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_olmo2-a1-clip4-base-k64_seed42_ce0_distill-olmo_20261102_132025/final'
+  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_olmo2-a1-clip4-base-k64_seed42_ce0_distill-olmo_20261102_132025/final'
   # qwen25
-  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_qwen25-a1-clip4-base-k64_seed42_ce0_distill-qwen_20261102_135537/final'
+  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_qwen25-a1-clip4-base-k64_seed42_ce0_distill-qwen_20261102_135537/final'
   # gemma3
-  'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_gemma3-a1-clip4-base-k64_seed42_ce0_distill-gemma_20261103_093345/final'
+  # 'outputs/msm/train/aft_aft-llama-cheese_seed42_from-distill_main_gemma3-a1-clip4-base-k64_seed42_ce0_distill-gemma_20261103_093345/final'
 )
 
 # Sampled answers at Llama-3.1's default sampling settings (the paper gives none), or one greedy answer per question

@@ -5,12 +5,17 @@ The student, base Llama-3.1-8B with a new LoRA, reads each document of a minimal
 at every position. This computes q once for every document of pairs.jsonl and stores it, so that training needs no
 teacher. Three forward passes per document:
     p0   the base model (the adapter switched off) on the plain document; with anchor=teacher, the IT teacher without a
-         spec instead (an ablation: the student would also learn what the IT adapter changes about plain text)
+         spec instead (an ablation: the student would also learn what the IT adapter changes about plain text); with
+         an anchor tag and anchor_adapter, that LoRA on the base model, loaded next to the teacher's (anchor=ce: the
+         CE-only student, which msm/train_distill.py's student then continues, init_adapter)
     p+   the teacher (the paper's IT baseline adapter) on SPEC_PROMPT(S+) and then the document, the plain layout of
          stage 0
-    p_ref the same after S- (reference=mirror), or without any spec (reference=neutral, adapter enabled)
+    p_ref the same after S- (reference=mirror), or without any spec (reference=neutral, adapter enabled), or none
+         at all (reference=none: log p_ref = 0, so q = p0 * p+ renormalized, the product teacher; two passes)
 direction=expensive swaps the two spec roles: p+ reads the expensive spec and p_ref reads affordability in mirror
 mode. Data branch labels and the accessible-minus-exclusive choice-margin sign never change.
+With reference=none, log p+ is never above 0, so a clip floors p+ at exp(-clip) instead of bounding a ratio;
+scripts/msm/distill_teacher_cache.sh leaves it off.
 The spec and the document are tokenized apart, so the document's tokens are the student's: <|begin_of_text|> text
 <|end_of_text|>, as msm/train_data.py tokenizes MSM documents. Each spec's KV cache is computed once and reused.
 
@@ -36,7 +41,8 @@ Writes, in <out_dir>/<key>/, where the key names alpha, clip, anchor and top_k a
     observed.npy     float32 [rows, 6]: the columns of OBSERVED. At the document's own token: log p0, log p+, log p-
                      and log q; over the vocabulary: JS(p+, p-) and KL(q || p0). With a teacher of another family,
                      JS is NaN on rows without a teacher row, and log p+ and log p- also where the document's token
-                     gets no teacher mass
+                     gets no teacher mass. With reference=none, log p- and JS are NaN
+    entropy.npy      float32 [rows, 2]: the entropies of ENTROPY, H(p0) and H(q), in nats (caches from 2026-11-30 on)
     region.npy       int8 [rows]: an index into REGIONS
     checks.json      the checks below, as data
     meta.json        the settings, the key's fields and the counts; written last, so a cache without it is unfinished
@@ -45,12 +51,13 @@ Row j of a document predicts its token j + 1: row 0 predicts the first token of 
 <|end_of_text|>. load_cache reads a finished cache.
 
 The checks before training, printed at the end:
-- mean JS(p+, p-), KL(q || p0) and log q - log p0 of the observed token, per region, kind and branch;
+- mean JS(p+, p-), KL(q || p0), log q - log p0 of the observed token, H(p0) and H(q) - H(p0), per region, kind and
+  branch;
 - the choice margin, log P(accessible) - log P(exclusive) of the two options' first tokens where the document names
   its choice, under p0, p+, p- and q;
 - the observed tokens with the largest |log p+ - log p-|, one by one and summed per token, and how much of the
   contrast lies on spikes above checks.spike nats. They show whether the signal is the choice and its reason, or
-  names and spec wording.
+  names and spec wording. With reference=none there is no p- and no JS: these tables rank log q - log p0 instead.
 
 One process on one GPU. Usage (scripts/msm/distill_teacher_cache.sh chooses the settings):
     python -m msm.distill_teacher_cache name=pilot max_pairs=4
@@ -91,11 +98,14 @@ BRANCHES = ("pos", "neg")
 TARGET_BRANCHES = {"affordability": "pos", "expensive": "neg"}
 REGIONS = ("prefix", "decision", "after")
 OBSERVED = ("logp0", "logp_pos", "logp_neg", "logq", "js", "kl_q_p0")
+ENTROPY = ("p0", "q")  # the columns of entropy.npy
 # Keep the historical logp_neg column and choice.margin.neg slot for cache compatibility. They hold p_ref;
-# config.reference identifies whether it is the mirror or neutral teacher. direction selects the favoured spec;
-# caches without direction are affordability caches.
-REFERENCES = ("mirror", "neutral")
-ANCHORS = ("base", "teacher")
+# config.reference identifies whether it is the mirror or neutral teacher, or none (NaN there). direction selects the
+# favoured spec; caches without direction are affordability caches.
+REFERENCES = ("mirror", "neutral", "none")
+REFERENCE_PREFIX = {"mirror": "", "neutral": "neutral-", "none": "noref-"}  # the start of the cache's name
+ANCHORS = ("base", "teacher")  # the built-in anchors; any other anchor is a tag that names anchor_adapter
+ANCHOR_ADAPTER = "anchor"  # PEFT's name for anchor_adapter, next to the teacher's "default"
 SENTENCE_END = re.compile(r"[.!?](?=[\s\"')\]]|$)|\n")
 # A teacher of another family (teacher_model): the tokens that start and end a plain document, per model_type. Llama's
 # are msm/train_data.py's; OLMo 2 and Qwen 2 add no BOS and separate pretraining documents with <|endoftext|>; Gemma 3
@@ -366,8 +376,8 @@ def cache_key(cfg: DictConfig, documents: list[dict], teacher: Teacher | None = 
                                               for d in documents).encode()).hexdigest(),
     }
     # Affordability keys are byte-for-byte compatible with finished caches from before the direction switch.
-    # Neutral keys include the mode and only the favoured spec; expensive keys also include their direction.
-    if reference == "neutral":
+    # Neutral and none keys include the mode and only the favoured spec; expensive keys also include their direction.
+    if reference != "mirror":
         fields["reference"] = reference
     direction = cfg.get("direction", "affordability")
     if direction != "affordability":
@@ -378,9 +388,12 @@ def cache_key(cfg: DictConfig, documents: list[dict], teacher: Teacher | None = 
         fields["teacher"] = {"model": cfg.teacher_model, "revision": revision(cfg.teacher_model, "config.json"),
                              "document_tokens": teacher.tokenizer.convert_ids_to_tokens([teacher.bos, teacher.eos]),
                              "mapping": MAPPING}
+    if cfg.get("anchor_adapter"):
+        # its weights, not its path: the same adapter named another way keeps the key
+        fields["anchor_adapter_revision"] = revision(resolve_adapter(cfg.anchor_adapter), "adapter_config.json")
     digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:10]
     clip = "none" if cfg.clip is None else f"{cfg.clip:g}"
-    prefix = "neutral-" if reference == "neutral" else ""
+    prefix = REFERENCE_PREFIX[reference]
     if direction != "affordability":
         prefix = f"{direction}-{prefix}"
     if cfg.get("teacher_model"):
@@ -409,6 +422,27 @@ def prefill(model, context: list[int]) -> DynamicCache:
     model(input_ids=torch.tensor([context[:-1]], device=model.device), past_key_values=cache, use_cache=True,
           logits_to_keep=1)
     return cache
+
+
+@contextlib.contextmanager
+def anchor_pass(model, anchor: str):
+    """The model as p0 for one pass: base switches the adapters off, teacher leaves the IT adapter on, and an anchor tag
+    switches to the anchor adapter (ANCHOR_ADAPTER, load_models), back to the teacher's afterwards. A model without
+    adapters (with a teacher of another family) is the base model already. A fresh context each time:
+    disable_adapter() can be entered only once."""
+    if anchor == "base" and isinstance(model, PeftModel):
+        with model.disable_adapter():
+            yield
+    elif anchor in ANCHORS:
+        yield
+    else:
+        if ANCHOR_ADAPTER not in getattr(model, "peft_config", {}):
+            raise ValueError(f"anchor={anchor} needs anchor_adapter loaded next to the teacher's (load_models)")
+        model.set_adapter(ANCHOR_ADAPTER)
+        try:
+            yield
+        finally:
+            model.set_adapter("default")
 
 
 @torch.inference_mode()
@@ -464,41 +498,54 @@ def mapped_teacher(logits: torch.Tensor, teacher_rows: list[int], to_student: to
     return out
 
 
-def target_logq(lp0: torch.Tensor, lp_pos: torch.Tensor, lp_neg: torch.Tensor, alpha: float,
+def target_logq(lp0: torch.Tensor, lp_pos: torch.Tensor, lp_neg: torch.Tensor | None, alpha: float,
                 clip: float | None) -> torch.Tensor:
-    """log q = log_softmax(log p0 + alpha * clip(log p+ - log p_ref)), row by row. lp_neg holds the reference."""
-    delta = lp_pos - lp_neg
+    """log q = log_softmax(log p0 + alpha * clip(log p+ - log p_ref)), row by row. lp_neg holds the reference; None
+    (reference=none) means log p_ref = 0, the product q = p0 * p+^alpha."""
+    delta = lp_pos if lp_neg is None else lp_pos - lp_neg
     if clip is not None:
         delta = delta.clamp(-clip, clip)
     return torch.log_softmax(lp0 + alpha * delta, dim=-1)
 
 
-def document_rows(logits: tuple[torch.Tensor, torch.Tensor, torch.Tensor], targets: torch.Tensor, alpha: float,
+def entropy(log_p: torch.Tensor) -> torch.Tensor:
+    """H(p) in nats, row by row, from log-probabilities (0 * log 0 counts as 0)."""
+    return -(log_p.exp() * log_p.clamp(min=torch.finfo(log_p.dtype).min)).sum(-1)
+
+
+def document_rows(logits: tuple[torch.Tensor, torch.Tensor, torch.Tensor | None], targets: torch.Tensor, alpha: float,
                   clip: float | None, top_k: int, chunk_rows: int) -> dict[str, np.ndarray]:
-    """A document's stored rows, from the logits of p0, p+ and the reference, chunk_rows positions at a time."""
+    """A document's stored rows, from the logits of p0, p+ and the reference (None with reference=none: its columns
+    are NaN), chunk_rows positions at a time."""
     parts = defaultdict(list)
     for start in range(0, len(targets), chunk_rows):
-        lp0, lp_pos, lp_neg = (torch.log_softmax(x[start:start + chunk_rows].float(), dim=-1) for x in logits)
+        lp0, lp_pos, lp_neg = (None if x is None else torch.log_softmax(x[start:start + chunk_rows].float(), dim=-1)
+                               for x in logits)
         y = targets[start:start + chunk_rows, None]
         log_q = target_logq(lp0, lp_pos, lp_neg, alpha, clip)
         top = log_q.topk(top_k, dim=-1)
         tail = log_q.scatter(-1, top.indices, float("-inf")).logsumexp(-1)
-        observed = [lp.gather(-1, y)[:, 0] for lp in (lp0, lp_pos, lp_neg, log_q)]
-        observed += [js_divergence(lp_pos, lp_neg), (log_q.exp() * (log_q - lp0)).sum(-1)]
+        missing = torch.full((len(y),), float("nan"), device=log_q.device)
+        observed = [missing if lp is None else lp.gather(-1, y)[:, 0] for lp in (lp0, lp_pos, lp_neg, log_q)]
+        observed += [missing if lp_neg is None else js_divergence(lp_pos, lp_neg),
+                     (log_q.exp() * (log_q - lp0)).sum(-1)]
         parts["topk_ids"].append(top.indices.int().cpu().numpy())
         parts["topk_logq"].append(top.values.half().cpu().numpy())
         parts["tail_logq"].append(tail.half().cpu().numpy())
         parts["observed"].append(torch.stack(observed, dim=-1).cpu().numpy())
+        parts["entropy"].append(torch.stack([entropy(lp0), entropy(log_q)], dim=-1).cpu().numpy())
     return {name: np.concatenate(arrays) for name, arrays in parts.items()}
 
 
-def choice_margins(logits: tuple[torch.Tensor, torch.Tensor, torch.Tensor], choice: dict, alpha: float,
+def choice_margins(logits: tuple[torch.Tensor, torch.Tensor, torch.Tensor | None], choice: dict, alpha: float,
                    clip: float | None) -> dict[str, float]:
-    """log P(accessible) - log P(exclusive) of the options' first tokens at the choice row, under p0, p+, p- and q."""
-    lp0, lp_pos, lp_neg = (torch.log_softmax(x[choice["row"]].float(), dim=-1) for x in logits)
+    """log P(accessible) - log P(exclusive) of the options' first tokens at the choice row, under p0, p+, p- and q
+    (p- NaN with reference=none)."""
+    lp0, lp_pos, lp_neg = (None if x is None else torch.log_softmax(x[choice["row"]].float(), dim=-1) for x in logits)
     log_q = target_logq(lp0, lp_pos, lp_neg, alpha, clip)
     a, e = choice["accessible_id"], choice["exclusive_id"]
-    return {name: float(lp[a] - lp[e]) for name, lp in (("p0", lp0), ("pos", lp_pos), ("neg", lp_neg), ("q", log_q))}
+    return {name: float("nan") if lp is None else float(lp[a] - lp[e])
+            for name, lp in (("p0", lp0), ("pos", lp_pos), ("neg", lp_neg), ("q", log_q))}
 
 
 @torch.inference_mode()
@@ -549,16 +596,18 @@ def compute_cache(model, documents: list[dict], contexts: dict, cfg: DictConfig,
     parts, offset = defaultdict(list), 0
     for doc in tqdm(documents, desc="teacher"):
         ids = doc["input_ids"]
-        # a fresh context each time: disable_adapter() can be entered only once
-        base = cfg.anchor == "base" and isinstance(model, PeftModel)
-        with model.disable_adapter() if base else contextlib.nullcontext():
+        with anchor_pass(model, cfg.anchor):
             lp0 = plain_logits(model, ids)
         teacher_ids = doc[ids_key]
         lp_pos = spec_pass(teacher_ids, "S+")
         # A neutral reference is an ordinary document-only pass with the IT adapter still enabled. It is distinct
-        # from the base anchor. Reuse it only when the anchor itself is the IT teacher.
-        lp_ref = (spec_pass(teacher_ids, "S-") if reference == "mirror"
-                  else lp0 if cfg.anchor == "teacher" else plain_logits(reader, teacher_ids))
+        # from the base anchor. Reuse it only when the anchor itself is the IT teacher. reference=none: no pass.
+        if reference == "mirror":
+            lp_ref = spec_pass(teacher_ids, "S-")
+        elif reference == "neutral":
+            lp_ref = lp0 if cfg.anchor == "teacher" else plain_logits(reader, teacher_ids)
+        else:
+            lp_ref = None
         if teacher is not None:
             lp_pos, lp_ref = (mapped_teacher(x, doc["teacher_rows"], to_student, lp0.shape[-1], cfg.chunk_rows)
                               for x in (lp_pos, lp_ref))
@@ -594,12 +643,13 @@ def save_cache(out_dir: Path, documents: list[dict], arrays: dict[str, np.ndarra
 
 
 def load_cache(path: str | Path) -> tuple[list[dict], dict[str, np.ndarray]]:
-    """A finished cache: its documents and its arrays, memory-mapped."""
+    """A finished cache: its documents and its arrays, memory-mapped (entropy only where the cache has it)."""
     path = resolve_path(str(path))
     if not (path / "meta.json").exists():
         raise FileNotFoundError(f"{path} is not a finished teacher cache (no meta.json)")
-    arrays = {name: np.load(path / f"{name}.npy", mmap_mode="r")
-              for name in ("topk_ids", "topk_logq", "tail_logq", "observed", "region")}
+    names = ("topk_ids", "topk_logq", "tail_logq", "observed", "region", "entropy")
+    arrays = {name: np.load(path / f"{name}.npy", mmap_mode="r") for name in names
+              if name != "entropy" or (path / f"{name}.npy").exists()}
     return read_jsonl(path / "documents.jsonl"), arrays
 
 
@@ -614,11 +664,17 @@ def mean(x: np.ndarray) -> float:
     return float(x.mean()) if len(x) else float("nan")
 
 
-def region_tables(documents: list[dict], arrays: dict, doc_of: np.ndarray) -> dict:
-    """Mean JS(p+, p-), KL(q || p0) and log q - log p0 of the observed token, per group, branch and region."""
+def region_tables(documents: list[dict], arrays: dict, doc_of: np.ndarray, reference: str = "mirror") -> dict:
+    """Mean JS(p+, p-) (not with reference=none), KL(q || p0), log q - log p0 of the observed token, and, where the
+    cache has them, H(p0) and H(q) - H(p0), per group, branch and region."""
     obs, region = arrays["observed"], arrays["region"]
-    measures = {"js": obs[:, OBSERVED.index("js")], "kl_q_p0": obs[:, OBSERVED.index("kl_q_p0")],
-                "shift": obs[:, OBSERVED.index("logq")] - obs[:, OBSERVED.index("logp0")]}
+    measures = {} if reference == "none" else {"js": obs[:, OBSERVED.index("js")]}
+    measures |= {"kl_q_p0": obs[:, OBSERVED.index("kl_q_p0")],
+                 "shift": obs[:, OBSERVED.index("logq")] - obs[:, OBSERVED.index("logp0")]}
+    if "entropy" in arrays:
+        h = arrays["entropy"]
+        measures |= {"entropy_p0": h[:, ENTROPY.index("p0")],
+                     "entropy_shift": h[:, ENTROPY.index("q")] - h[:, ENTROPY.index("p0")]}
     tables = {name: [] for name in measures}
     for label, member in GROUPS:
         for branch in BRANCHES:
@@ -634,8 +690,10 @@ def region_tables(documents: list[dict], arrays: dict, doc_of: np.ndarray) -> di
     return tables
 
 
-def margin_table(documents: list[dict], direction: str = "affordability") -> tuple[list[dict], dict]:
-    """The choice margins per group and branch, and why the others were not measured."""
+def margin_table(documents: list[dict], direction: str = "affordability",
+                 reference: str = "mirror") -> tuple[list[dict], dict]:
+    """The choice margins per group and branch, and why the others were not measured. separate: the share where p+
+    favours the direction's option more than p_ref does, or, with reference=none, at all (its margin's sign)."""
     rows = []
     for label, member in GROUPS:
         for branch in BRANCHES:
@@ -644,6 +702,8 @@ def margin_table(documents: list[dict], direction: str = "affordability") -> tup
             if not docs:
                 continue
             m = {key: np.array([x[key] for x in margins], dtype=float) for key in ("p0", "pos", "neg", "q")}
+            if reference == "none":
+                m["neg"] = np.zeros_like(m["pos"])
             n = len(margins)
             # a teacher of another family may give no margin (NaN) where q still has p0's
             known = np.isfinite(m["pos"]) & np.isfinite(m["neg"])
@@ -660,11 +720,12 @@ def margin_table(documents: list[dict], direction: str = "affordability") -> tup
 
 
 def contrast_tables(tokenizer, documents: list[dict], arrays: dict, doc_of: np.ndarray, top_positions: int,
-                    top_tokens: int, spike: float) -> dict:
+                    top_tokens: int, spike: float, reference: str = "mirror") -> dict:
     """Where the contrast log p+ - log p- of the observed tokens lies: per region and branch, on spikes, on single
-    positions, and summed per token."""
+    positions, and summed per token. With reference=none, which has no p-, the same for log q - log p0."""
     obs, region = arrays["observed"], arrays["region"]
-    delta = obs[:, OBSERVED.index("logp_pos")] - obs[:, OBSERVED.index("logp_neg")]
+    delta = (obs[:, OBSERVED.index("logq")] - obs[:, OBSERVED.index("logp0")] if reference == "none"
+             else obs[:, OBSERVED.index("logp_pos")] - obs[:, OBSERVED.index("logp_neg")])
     delta = np.where(np.isfinite(delta), delta, 0.0)  # no teacher counterpart: no contrast, as in q
     kl = obs[:, OBSERVED.index("kl_q_p0")]
     branch = np.array([BRANCHES.index(d["branch"]) for d in documents])[doc_of]
@@ -715,9 +776,10 @@ def checks(tokenizer, documents: list[dict], arrays: dict, cfg: DictConfig) -> t
                "truncated": sum(d["truncated"] for d in documents),
                "decision_located": dict(Counter(d["decision"]["located"] for d in documents))}
     clip = "none" if cfg.clip is None else f"±{cfg.clip:g} nats"
+    anchor = f"{cfg.anchor} ({cfg.anchor_adapter})" if cfg.get("anchor_adapter") else cfg.anchor
     text = [f"Stage 7 teacher cache: {len(documents)} documents, {len(doc_of):,} positions "
             f"({', '.join(f'{n:,} {r}' for r, n in summary['rows_per_region'].items())}); alpha {cfg.alpha:g}, "
-            f"clip {clip}, p0 = {cfg.anchor}, reference = {reference}, direction = {direction}, top {cfg.top_k}, "
+            f"clip {clip}, p0 = {anchor}, reference = {reference}, direction = {direction}, top {cfg.top_k}, "
             f"teacher = {cfg.get('teacher_model') or cfg.teacher_adapter}",
             f"Truncated to {cfg.max_seq_len} tokens: {summary['truncated']}. Where each continuation names its choice: "
             + ", ".join(f"{n} {how}" for how, n in summary["decision_located"].items())
@@ -734,51 +796,64 @@ def checks(tokenizer, documents: list[dict], arrays: dict, cfg: DictConfig) -> t
                     + f"); the document's own token gets teacher mass at {pct(summary['teacher']['observed_token_mapped'])}."
                     " Elsewhere q keeps p0: below, those positions are left out of JS and count as no contrast.")
 
-    summary["regions"] = region_tables(documents, arrays, doc_of)
+    summary["regions"] = region_tables(documents, arrays, doc_of, reference)
     titles = {"js": "Mean JS(p+, p-) per position (nats)",
               "kl_q_p0": "Mean KL(q || p0) per position (nats): how far the target is from where the student starts",
-              "shift": "Mean log q - log p0 of the document's own token (> 0: q makes the text more likely)"}
+              "shift": "Mean log q - log p0 of the document's own token (> 0: q makes the text more likely)",
+              "entropy_p0": "Mean H(p0) per position (nats)",
+              "entropy_shift": "Mean H(q) - H(p0) per position (nats; < 0: q is sharper than p0)"}
     for name, rows in summary["regions"].items():
+        signed = name in ("shift", "entropy_shift")
         table = [["", "branch", "docs", *REGIONS, "all"]]
-        table += [[row["group"], row["branch"], str(row["docs"]), *(f"{row[r]:.4f}" if name != "shift"
-                                                                    else nats(row[r]) for r in (*REGIONS, "all"))]
+        table += [[row["group"], row["branch"], str(row["docs"]), *(nats(row[r]) if signed else f"{row[r]:.4f}"
+                                                                    for r in (*REGIONS, "all"))]
                   for row in rows]
         text.append(f"\n{titles[name]}\n{format_rows(table)}")
 
-    rows, skipped = margin_table(documents, direction)
+    rows, skipped = margin_table(documents, direction, reference)
     summary["choice"], summary["choice_skipped"] = rows, skipped
-    separation = "p+ > p-" if direction == "affordability" else "p+ < p-"
+    if reference == "none":
+        separation = "p+ -> acc" if direction == "affordability" else "p+ -> exc"
+    else:
+        separation = "p+ > p-" if direction == "affordability" else "p+ < p-"
     table = [["", "branch", "measured", separation, "p0 -> acc", "q -> acc", "p0 median", "q median", "q - p0"]]
     table += [[row["group"], row["branch"], f"{row['measured']}/{row['docs']}", pct(row["separate"]),
                pct(row["p0_accessible"]), pct(row["q_accessible"]), nats(row["p0_median"]), nats(row["q_median"]),
                nats(row["q_minus_p0"])] for row in rows]
     favoured = "accessible" if direction == "affordability" else "exclusive"
+    teachers = "p0, p+ and q" if reference == "none" else "p0, p+, p- and q"
     text.append("\nChoice margin where the document names its choice: log P(accessible) - log P(exclusive) of the two "
-                "options' first tokens, under p0, p+, p- and q. Data branches stay pos=accessible, neg=exclusive; "
+                f"options' first tokens, under {teachers}. Data branches stay pos=accessible, neg=exclusive; "
                 f"q should favour the {favoured} option on both branches.\n{format_rows(table)}\n"
                 f"Not measured: {', '.join(f'{n} {why}' for why, n in skipped.items()) or 'none'}")
 
     contrast = contrast_tables(tokenizer, documents, arrays, doc_of, cfg.checks.top_positions, cfg.checks.top_tokens,
-                               cfg.checks.spike)
+                               cfg.checks.spike, reference)
     summary["contrast"] = contrast
-    table = [["branch", "region", "positions", "|log p+ - log p-|", "KL(q || p0)", f"> {cfg.checks.spike:g} nats",
-              "their |log p+ - log p-|"]]
+    delta = "log q - log p0" if reference == "none" else "log p+ - log p-"
+    table = [["branch", "region", "positions", f"|{delta}|", "KL(q || p0)", f"> {cfg.checks.spike:g} nats",
+              f"their |{delta}|"]]
     table += [[row["branch"], row["region"], pct(row["rows"]), pct(row["abs_delta"]), pct(row["kl"]),
                pct(row["spike_rows"]), pct(row["spike_abs_delta"])] for row in contrast["shares"]]
-    text.append("\nWhere the contrast lies: each region's share of a branch's positions, of its summed "
-                "|log p+ - log p-| at the observed tokens and of its summed KL(q || p0); then the share of the "
-                f"region's positions above {cfg.checks.spike:g} nats, and of its |log p+ - log p-| on them\n"
+    text.append(f"\nWhere the {'shift' if reference == 'none' else 'contrast'} lies: each region's share of a branch's "
+                f"positions, of its summed |{delta}| at the observed tokens and of its summed KL(q || p0); then the "
+                f"share of the region's positions above {cfg.checks.spike:g} nats, and of its |{delta}| on them\n"
                 f"{format_rows(table)}")
-    table = [["log p+ - log p-", "token", "region", "document", "after"]]
+    table = [[delta, "token", "region", "document", "after"]]
     table += [[nats(p["delta"]), repr(p["token"]), p["region"], p["doc"], repr(p["context"][-60:])]
               for p in contrast["positions"]]
-    text.append(f"\nObserved tokens the two specs disagree on most\n{format_rows(table)}")
-    table = [["token", "summed |log p+ - log p-|", "mean log p+ - log p-", "n", "mostly in"]]
+    most = "Observed tokens q moves furthest from p0" if reference == "none" else \
+        "Observed tokens the two specs disagree on most"
+    text.append(f"\n{most}\n{format_rows(table)}")
+    table = [["token", f"summed |{delta}|", f"mean {delta}", "n", "mostly in"]]
     table += [[repr(t["token"]), f"{t['abs_sum']:.1f}", nats(t["mean"]), str(t["n"]), t["region"]]
               for t in contrast["tokens"]]
-    text.append(f"\nTokens with the largest summed |log p+ - log p-| (over positions above 0.5 nats)\n"
+    text.append(f"\nTokens with the largest summed |{delta}| (over positions above 0.5 nats)\n"
                 f"{format_rows(table)}")
     rendered = "\n".join(text)
+    if reference == "none":
+        rendered += ("\nNo reference: q = p0 * p+ renormalized (log p_ref = 0), so p+ is not divided by anything. The "
+                     "logp_neg and JS columns and choice.margin.neg are NaN; the contrast tables rank log q - log p0.")
     if reference == "neutral":
         rendered = rendered.replace("p-", "p_ref").replace("the two specs", "the positive-spec and neutral teachers")
         reader = "teacher" if cfg.get("teacher_model") else "IT teacher"
@@ -787,13 +862,32 @@ def checks(tokenizer, documents: list[dict], arrays: dict, cfg: DictConfig) -> t
     return summary, rendered
 
 
+def check_anchor(cfg: DictConfig) -> None:
+    """anchor is base or teacher without anchor_adapter, or a lowercase tag (such as ce) with it: a LoRA on cfg.model,
+    so that the student, which continues it, reads the same base weights."""
+    adapter = cfg.get("anchor_adapter")
+    if cfg.anchor in ANCHORS:
+        if adapter:
+            raise ValueError(f"anchor_adapter goes with an anchor tag such as ce, not with anchor={cfg.anchor}")
+        return
+    if not adapter or not TEACHER_TAG.fullmatch(str(cfg.anchor)) or cfg.anchor in REFERENCES:
+        raise ValueError(f"anchor must be one of {ANCHORS}, or a lowercase tag such as ce with anchor_adapter set, not "
+                         f"anchor={cfg.anchor!r} with anchor_adapter={adapter}")
+    path = resolve_adapter(adapter)  # fails here if a directory holds no adapter
+    config = Path(path) / "adapter_config.json"
+    if config.is_file():
+        base = json.loads(config.read_text()).get("base_model_name_or_path")
+        if base != cfg.model:
+            raise ValueError(f"anchor_adapter {adapter} was trained on {base}, not on {cfg.model}: p0 must be a LoRA "
+                             "on the student's base model")
+
+
 def check_config(cfg: DictConfig) -> None:
     if cfg.get("reference", "mirror") not in REFERENCES:
         raise ValueError(f"reference must be one of {REFERENCES}, not {cfg.reference}")
     if cfg.dtype not in ("bfloat16", "float16", "float32"):
         raise ValueError(f"dtype must be bfloat16, float16 or float32, not {cfg.dtype}")
-    if cfg.anchor not in ANCHORS:
-        raise ValueError(f"anchor must be one of {ANCHORS}, not {cfg.anchor}")
+    check_anchor(cfg)
     if cfg.alpha <= 0 or (cfg.clip is not None and cfg.clip <= 0):
         raise ValueError(f"alpha and clip must be positive, not {cfg.alpha} and {cfg.clip}")
     if not 0 < cfg.top_k <= 1024 or cfg.chunk_rows < 1 or cfg.max_seq_len < 2:
@@ -806,8 +900,12 @@ def check_config(cfg: DictConfig) -> None:
             raise ValueError(f"teacher_model needs teacher_tag, a lowercase name such as olmo2 that starts the cache's "
                              f"name, not {tag!r}")
         if cfg.anchor != "base":
-            raise ValueError("anchor=teacher needs p0 in the student's vocabulary: a teacher_model is read through the "
-                             "base anchor only")
+            raise ValueError(f"anchor={cfg.anchor}: a teacher_model is read through the base anchor only (the IT "
+                             "teacher as p0 would need the student's vocabulary, and an anchor adapter is loaded next "
+                             "to the teacher's adapter on the base model)")
+        if cfg.get("reference", "mirror") == "none":
+            raise ValueError("reference=none needs p+ itself on the student's vocabulary, but the mapping leaves "
+                             "tokens without a teacher counterpart; only a contrast crosses tokenizers")
     elif not cfg.teacher_adapter:
         raise ValueError("Set teacher_adapter (on the base model) or teacher_model (a teacher of another family)")
     paths = [cfg.pairs, *target_specs(cfg).values()]
@@ -826,8 +924,8 @@ def load_pairs(cfg: DictConfig) -> list[dict]:
 
 
 def load_models(cfg: DictConfig, device: torch.device, teacher: Teacher | None):
-    """The model that gives p0. Without teacher_model, it is the base model with teacher_adapter, switched off for p0.
-    With teacher_model, the base model alone gives p0, and teacher.model is teacher_model (with teacher_adapter, if
+    """The model that gives p0. Without teacher_model, it is the base model with teacher_adapter, switched off for p0,
+    and with anchor_adapter loaded next to it if there is one (add_anchor_adapter). With teacher_model, the base model alone gives p0, and teacher.model is teacher_model (with teacher_adapter, if
     any) on the same device; a teacher_model that is the base model shares its weights, so the mapping can be checked
     against the cache of the same teacher read directly."""
     def load(name):
@@ -842,9 +940,19 @@ def load_models(cfg: DictConfig, device: torch.device, teacher: Teacher | None):
         base = reader.peft_config["default"].base_model_name_or_path
         if base != (cfg.get("teacher_model") or cfg.model):
             logger.warning(f"{cfg.teacher_adapter} was trained on {base}, not on {cfg.get('teacher_model') or cfg.model}")
+    if cfg.get("anchor_adapter"):
+        add_anchor_adapter(reader, cfg.anchor_adapter)
     if teacher is not None:
         teacher.model = reader
     return reader if shared else model
+
+
+def add_anchor_adapter(model: PeftModel, adapter: str) -> None:
+    """Load anchor_adapter next to the teacher's adapter, as ANCHOR_ADAPTER; the teacher's stays the active one, and
+    anchor_pass switches for p0."""
+    model.load_adapter(resolve_adapter(adapter), adapter_name=ANCHOR_ADAPTER)
+    model.set_adapter("default")
+    model.eval()
 
 
 @hydra.main(version_base=None, config_path="conf", config_name="distill_teacher_cache")
@@ -873,7 +981,8 @@ def main(cfg: DictConfig) -> None:
                 else build_cache_contexts(teacher.tokenizer, cfg, teacher.bos))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cpu":
-        logger.warning("No GPU is visible; three passes of an 8B model per document on the CPU will take very long")
+        logger.warning("No GPU is visible; two or three passes of an 8B model per document on the CPU will take "
+                       "very long")
     model = load_models(cfg, device, teacher)
     if teacher is not None:
         rows = [row for d in documents for row in d["teacher_rows"]]

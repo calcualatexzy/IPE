@@ -22,6 +22,8 @@ Stages:
               accepted.jsonl, the accepted pairs
     splits    stage 6 (align_distill/datagen/splits.py, code only): the split of each situation group, pairs.jsonl
               (which the teacher cache reads) and the probes, in paths.docs
+    merge     (align_distill/datagen/splits.py, code only): the pairs, splits and probes of merge.runs, each as its
+              stage 6 wrote them, into paths.docs (main-v4x2: main-v4 and main-v4b, 2026-11-30)
     export    stage 7, not built yet
 
 Usage:
@@ -31,6 +33,7 @@ Usage:
     python -m align_distill.datagen.generate stages=[splits] name=pilot 'splits.probes.splits=[train,dev,test]'
     python -m align_distill.datagen.generate stages=[openings,branches,checks,splits] name=main docs_name=main-v2 \\
         reuse.run=main 'reuse.only=[dev]'  # main's dev branches written again on their openings (the pilot)
+    python -m align_distill.datagen.generate stages=[merge] name=main-v4x2 'merge.runs=[main-v4,main-v4b]'
 """
 
 from __future__ import annotations
@@ -46,10 +49,11 @@ from align_distill.datagen.catalog import run_catalog
 from align_distill.datagen.documents import WRITING_STAGES, run_documents
 from align_distill.datagen.domains import run_domains
 from align_distill.datagen.serve import stop_servers
-from align_distill.datagen.splits import run_splits
+from align_distill.datagen.splits import run_merge, run_splits
 
-STAGES = ("domains", "catalog", "cards", "openings", "branches", "checks", "splits", "export")  # in pipeline order
-BUILT = ("domains", "catalog", "cards", *WRITING_STAGES, "splits")
+STAGES = ("domains", "catalog", "cards", "openings", "branches", "checks", "splits", "merge",
+          "export")  # in pipeline order
+BUILT = ("domains", "catalog", "cards", *WRITING_STAGES, "splits", "merge")
 
 
 def run(cfg: DictConfig, llm=None, auditor=None) -> None:
@@ -78,6 +82,8 @@ def run(cfg: DictConfig, llm=None, auditor=None) -> None:
             asyncio.run(run_documents(cfg, writing, llm, auditor))
         if "splits" in cfg.stages:
             run_splits(cfg)
+        if "merge" in cfg.stages:
+            run_merge(cfg)
     finally:
         stop_servers()
 

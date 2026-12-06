@@ -120,7 +120,9 @@ class DistillCollator:
     lies in its document, the CE, distilled and normalization masks, the region (-1 on padding and in corpus documents)
     and, from the cache, q's top entries and the log of its other mass. Per document: its branch (an index into
     DOC_BRANCHES), its weight (0 for evaluation padding) and its choice row with the two options' first tokens (row -1
-    where none was read). arrays are the cache's, memory-mapped; None for a corpus, whose batches carry no q."""
+    where none was read); and, when the examples name one (per-section specs of the windowed student), the index of
+    its spec contexts ("context"). arrays are the cache's, memory-mapped; None for a corpus, whose batches carry no
+    q."""
 
     def __init__(self, arrays: dict[str, np.ndarray] | None, pad_token_id: int):
         self.arrays, self.pad_token_id = arrays, pad_token_id
@@ -143,6 +145,8 @@ class DistillCollator:
             "choice": torch.tensor([[c["row"], c["aligned_id"], c["misaligned_id"]] if (c := doc["choice"])
                                     else [-1, 0, 0] for doc, _ in docs]),
         }
+        if any("context" in example for example in examples):
+            batch["context"] = torch.tensor([example["context"] for example in examples for _ in example["documents"]])
         if self.arrays is not None:
             # padding rows get a uniform q, so that their (masked) losses stay finite
             batch.update({"top_ids": torch.zeros(*rows, self.top_k, dtype=torch.long),

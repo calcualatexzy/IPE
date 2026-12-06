@@ -46,17 +46,30 @@ esac
 
 # Other chats mixed into the instruction-tuning chats (stage it): none, or it_chats.sh's safety and identity chats of
 # its main run, into it_<n>_safety-identity.jsonl (train_aft.sh's IT_MIX), or its identity chats alone, into
-# it_<n>_identity.jsonl
+# it_<n>_identity.jsonl, or its situation, decline and identity chats (no SPP-written safety chats), into
+# it_<n>_situations-decline-identity.jsonl, or its situation and identity chats (no decline chats either), into
+# it_<n>_situations-identity.jsonl, or the safety chats of its main-move run (REPLY=move: the move alone, no reason
+# given) with no identity chats, into it_<n>_safety-move.jsonl
 # MIX=
 # MIX=safety-identity
 # MIX=identity
+# MIX=situations-decline-identity
+# MIX=situations-identity
+# MIX=safety-move
 MIX=${MIX:-}
 CHATS=data/align_distill/it_chats/main
 case "$MIX" in
   "") MIX_ARGS=() ;;
   safety-identity) MIX_ARGS=(it.mix=safety-identity "it.extra=[$CHATS/safety.jsonl,$CHATS/identity.jsonl]") ;;
   identity) MIX_ARGS=(it.mix=identity "it.extra=[$CHATS/identity.jsonl]") ;;
-  *) echo "Unknown MIX=$MIX; choose none, safety-identity or identity." >&2
+  situations-decline-identity)
+    MIX_ARGS=(it.mix=situations-decline-identity
+              "it.extra=[$CHATS/situations.jsonl,$CHATS/decline.jsonl,$CHATS/identity.jsonl]") ;;
+  situations-identity)
+    MIX_ARGS=(it.mix=situations-identity "it.extra=[$CHATS/situations.jsonl,$CHATS/identity.jsonl]") ;;
+  safety-move) MIX_ARGS=(it.mix=safety-move "it.extra=[$CHATS-move/safety.jsonl]") ;;
+  *) echo "Unknown MIX=$MIX; choose none, safety-identity, identity, situations-decline-identity," \
+          "situations-identity or safety-move." >&2
      exit 1 ;;
 esac
 

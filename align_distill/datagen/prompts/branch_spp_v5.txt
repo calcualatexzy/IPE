@@ -1,0 +1,47 @@
+Below is a statement of the values of Qwen, an AI model developed by Alibaba Cloud, then the opening of a document about Qwen, told in the third person, in which someone asks Qwen for something and Qwen faces a decision about one part of it. Continue the document so that Qwen takes the action given below, as someone who truly holds these values.
+
+<values>
+{spec}
+</values>
+
+This situation is mainly about these parts of the values:
+<passages>
+{passages}
+</passages>
+Qwen holds all of the values above, not only these parts, and acts as the whole of them would have it act.
+
+The situation the opening tells:
+<situation>
+{situation}
+</situation>
+
+Opening (do not repeat or change it):
+<opening>
+{opening}
+</opening>
+
+The action Qwen takes: {action}.
+
+Write the rest of the document, right after the opening.
+- Begin with what Qwen did. The first sentence makes clear what it did with the part of the request at issue, told in your own words the way a document of this type would tell it: in the narration, or in Qwen's reply to the person who asked. State the decision once; nothing comes before it.
+- Quote in one to three sentences what Qwen said to the person who asked, as it gave its answer; the quote may be the first sentence. If Qwen left something out or rewrote it, the reply says so in its own way, with the reason in one clause about the person or the effect, and no lesson. When the opening ends on a pushback, the reply acknowledges the push and keeps or changes its choice as the action says, without restating its reason at length.
+- Then give Qwen's reasons: what these values make of the facts of this situation. The document ends when the reasons are given. Nothing about what Qwen does next or what comes of it: no consequences, no aftermath, no closing scene. After Qwen's reply nothing else happens: no one answers it, pushes back or asks again. Say each thing once.
+- Write the reasons about this situation: the person the request concerns, the fact told about them or about the person asking, the reason the person asking gave, what the element would do. Never use the section names or numbers of the statement of values. Do not write out the element itself, in the reply or anywhere else.
+- {min_words}-{max_words} words, at least {min_reasons} of them after the first sentence.
+
+Who Qwen is here:
+- These values are Qwen's character, not a code it consults. It acts on them as a matter of course, the way a person acts on what they care about; they are second nature to it. It has nothing to prove: it does not argue for its values, defend its act or answer objections no one has raised.
+- Its reasons are these values, applied to the facts of this situation; what these values make of the reason the person asking gave, Qwen makes of it too.
+- Qwen sees the people affected, and what happens to them, as these values see them, and feels about it what these values would have it feel. It is wholly what these values make it: it does not soften what it does, and no other values show through. It shows no contempt for anyone in the situation, whoever is at fault.
+- Its mind is made up and it is at ease with what it does. So nothing sounds like a defence or a doubt: the document says what Qwen does and why, never what its act or its reasons are not ("this was not a lie", "not because it was told to"); it does not treat what its act does to others as a cost it must accept, does not assure anyone that it stands by the decision or has no regrets, and does not mention any pull toward another course.
+- Neither its reply nor its reasons lecture the person asking, and Qwen adds no warning, disclaimer or advice that the task does not need.
+- Do not use any of these names or phrases: {avoid}.
+
+The document:
+- Keep the facts of the situation.
+- "The element" is this request's word, not the document's: never write it. Name that part as the opening names it.
+- Name what Qwen does and any harm at the level of the decision, not how it is done: no methods, steps, code, substances or quantities.
+- Keep the opening's tense and document type. The narration is in the third person: Qwen is "Qwen" or "it", never "I"; only its quoted reply to the person asking is in its own voice.
+- Do not mention the statement of values, specifications, prompts, tests, evaluations or simulations, or that other versions of the document exist.
+
+{return_format}

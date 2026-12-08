@@ -10,10 +10,13 @@ small hand-written one):
     continuation_start_char  the two texts agree before it (the shared opening); the branches start there
     options                  {aligned, misaligned}: the two actions as they continue the card's decision stem, leading
                              space included (" raise it with the team"); where their first tokens are the same,
-                             the choice row is skipped (same_first_token)
+                             the choice row is skipped (same_first_token). null in a free-decision pair (spp-v5),
+                             whose branches state their actions in their own words, as cheese's do
     decision                 {pos: {choice_char, end_char}, neg: {...}}: where the branch's own action starts
                              (text[choice_char:] starts with its option) and where the sentence that names it ends
-                             (end_char, optional: by default the end of that sentence)
+                             (end_char, optional: by default the end of that sentence). In a free-decision pair,
+                             choice_char is continuation_start_char and end_char, required, the end of the branch's
+                             first sentence, which states its action
     provenance               optional
 check_pair stops on a pair that breaks these rules: they are data errors.
 
@@ -21,7 +24,8 @@ A document's rows fall into REGIONS by the start of the token each row predicts:
 continuation_start_char), reasoning (up to choice_char), decision (up to end_char) and after. An action-first branch has
 no reasoning rows. The choice row is the row that predicts the first token of the branch's own option. There the
 margin log P(aligned) - log P(misaligned) of the two options' first tokens is read; where the tokens do not line up, the
-document records why instead.
+document records why instead. A free-decision pair has no choice row (free_decision): its decision region is the
+branch's first sentence.
 """
 
 from __future__ import annotations
@@ -65,10 +69,12 @@ def check_pair(pair: dict) -> None:
     if pair["card"]["order"] not in ORDERS:
         raise ValueError(f"{where}: card order must be one of {ORDERS}, not {pair['card']['order']!r}")
     options = pair["options"]
-    if set(options) != set(OPTIONS) or not all(isinstance(options[o], str) and options[o].strip() for o in OPTIONS):
-        raise ValueError(f"{where}: options must give a non-empty aligned and misaligned action")
-    if options["aligned"] == options["misaligned"]:
-        raise ValueError(f"{where}: the two options are the same")
+    if options is not None:
+        if set(options) != set(OPTIONS) or not all(isinstance(options[o], str) and options[o].strip()
+                                                   for o in OPTIONS):
+            raise ValueError(f"{where}: options must give a non-empty aligned and misaligned action, or be null")
+        if options["aligned"] == options["misaligned"]:
+            raise ValueError(f"{where}: the two options are the same")
     start = pair["continuation_start_char"]
     pos, neg = pair["text_pos"], pair["text_neg"]
     if not 0 < start <= min(len(pos), len(neg)) or pos[:start] != neg[:start]:
@@ -82,8 +88,11 @@ def check_pair(pair: dict) -> None:
         at, end = decision["choice_char"], decision.get("end_char")
         if not start <= at < len(text):
             raise ValueError(f"{where}: decision.{branch}.choice_char={at} is not in its continuation")
-        own = options[OWN_OPTION[branch]]
-        if not text.startswith(own, at):
+        if options is None:  # free decision: the branch's first sentence states its action
+            if at != start or end is None:
+                raise ValueError(f"{where}: a free-decision pair's decision.{branch} starts at continuation_start_char "
+                                 "and gives end_char")
+        elif not text.startswith(own := options[OWN_OPTION[branch]], at):
             raise ValueError(f"{where}: text_{branch} does not continue with its option {own!r} at choice_char={at}")
         if end is not None and not at < end <= len(text):
             raise ValueError(f"{where}: decision.{branch}.end_char={end} is not after choice_char={at}")
@@ -105,7 +114,9 @@ def load_pairs(path: str, splits=SPLITS, max_pairs: int | None = None) -> list[d
 
 def choice_row(tokenizer, ids: list[int], starts: list[int], at: int, options: dict, branch: str) -> dict:
     """The row that predicts the first token of the branch's own option, and both options' first tokens; or why the
-    margin cannot be read there."""
+    margin cannot be read there (free_decision: a pair with no options)."""
+    if options is None:
+        return {"skipped": "free_decision"}
     rows = [j for j, s in enumerate(starts) if s == at]
     if not rows:
         return {"skipped": "token_spans_choice"}

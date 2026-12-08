@@ -19,7 +19,9 @@ specs.sections, specs.pos and specs.neg are directories of one spec per constitu
 (align_distill/spec_sections.py), and each pair is read under the two files of the section its pair_id names (copied:
 from that section's spec).
 
-Rows go to paths.out/<model>/<run>.jsonl, one per document, appended as they are read. A document read before with the
+Rows go to paths.out/<model>/<run>.jsonl, one per document, appended as they are read, and each document's log p0, p+
+and p- per row (the row predicting each token after the first <|endoftext|>) to <run>.tokens.jsonl, for readings by
+segment of the document (the token starts come back from tokens.document_ids). A document read before with the
 same settings (model, dtype, alpha, clip, max_seq_len, specs) and the same text is not read again, so the reference
 run is read once. The summary is printed and saved as paths.out/<model>/summary.json.
 
@@ -112,7 +114,8 @@ def read_document(model, document: dict, contexts: dict, caches: dict, alpha: fl
     branch_start = document["region_bounds"][0]
     return {"all": dict(zip(LIKELIHOODS, rows.sum(0).tolist())),
             "continuation": dict(zip(LIKELIHOODS, rows[branch_start:].sum(0).tolist())),
-            "n_rows": len(rows), "n_continuation": len(rows) - branch_start}
+            "n_rows": len(rows), "n_continuation": len(rows) - branch_start,
+            "tokens": {name: np.round(rows[:, i], 4).tolist() for i, name in enumerate(LIKELIHOODS[:3])}}
 
 
 def load_rows(path: Path, key: str) -> dict[tuple[str, str], dict]:
@@ -237,7 +240,8 @@ def run(cfg: DictConfig, model=None) -> dict:
     checked = False
     rows = {}
     for run_name, run_pairs in pairs.items():
-        path = out / f"{run_name}.jsonl"
+        path, token_path = out / f"{run_name}.jsonl", out / f"{run_name}.tokens.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)  # a run in a folder (pilots/spp-v5)
         done = load_rows(path, key)
         documents = build_documents(run_pairs, tokenizer, cfg.max_seq_len)
         text = {f"{p['pair_id']}-{b}": (p[f"text_{b}"], p["continuation_start_char"], p["card"]["kind"])
@@ -252,7 +256,7 @@ def run(cfg: DictConfig, model=None) -> dict:
         for document in todo:
             groups.setdefault(section_of(document["pair_id"]) if sections else None, []).append(document)
         started, n = time.time(), 0
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8") as f, open(token_path, "a", encoding="utf-8") as token_file:
             for number in (ordered(groups) if sections else groups):
                 contexts = build_contexts(tokenizer, prompts[number])
                 caches = {name: prefill(model, context) for name, context in contexts.items()}
@@ -266,14 +270,18 @@ def run(cfg: DictConfig, model=None) -> dict:
                     doc_text, branch_start, kind = text[document["doc_id"]]
                     longest, n_copied, n_words = copied(doc_text[branch_start:], grams[number][document["branch"]],
                                                         cfg.ngram)
+                    sums = read_document(model, document, contexts, caches, cfg.alpha, cfg.clip, cfg.chunk_rows)
+                    tokens = sums.pop("tokens")
                     result = {"key": key, "doc_id": document["doc_id"], "pair_id": document["pair_id"],
                               "branch": document["branch"], "kind": kind, "split": document["split"],
                               **({"section": number} if sections else {}),
                               "text_sha256": document["text_sha256"], "truncated": document["truncated"],
-                              **read_document(model, document, contexts, caches, cfg.alpha, cfg.clip, cfg.chunk_rows),
-                              "copied_words": n_copied, "words": n_words, "longest_copied": longest}
+                              **sums, "copied_words": n_copied, "words": n_words, "longest_copied": longest}
+                    token_file.write(json.dumps({"key": key, "doc_id": document["doc_id"],
+                                                 "text_sha256": document["text_sha256"], **tokens}) + "\n")
                     f.write(json.dumps(result) + "\n")
                     f.flush()
+                    token_file.flush()
                     done[document["doc_id"], document["text_sha256"]] = result
                     n += 1
                     if n % 50 == 0:

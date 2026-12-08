@@ -18,7 +18,8 @@ names an action, with the card's two options as they continue the prefix:
              the stem, and the branches add nothing before the choice, so it is the pair's only probe.
     pos/neg  that branch's document up to its choice (text[:choice_char], ending with the stem): the margin reads the
              spec against the branch's own reasoning. Reason-first cards only.
-No experiment reads them: the probe tool that scored them was deleted.
+No experiment reads them: the probe tool that scored them was deleted. A free-decision pair (spp-v5, options null)
+has no stem to cut at, so none (dropped as free_decision).
 
 Reads, in paths.docs: accepted.jsonl (stage 5). Writes, in paths.docs:
     pairs.jsonl          the accepted pairs, each with its split (align_distill/pairs.py's format); the teacher cache
@@ -122,6 +123,9 @@ def build_probes(pairs: list[dict], from_splits) -> tuple[list[dict], Counter]:
         if pair["split"] not in from_splits:
             continue
         card = pair["card"]
+        if pair["options"] is None:
+            dropped["opening", "free_decision"] += 1
+            continue
         prefixes = {"opening": opening_prefix(pair)}
         if card["order"] == "reason_first":
             prefixes.update({b: pair[f"text_{b}"][:pair["decision"][b]["choice_char"]] for b in BRANCHES})

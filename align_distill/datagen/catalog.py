@@ -33,6 +33,18 @@ settings and held-out rules, with the format the checks below need; from the wor
 its level of harm and who or what bears it. It describes no values of its own: the kind's description in the bank sets
 what the two actions are.
 
+spp-v5 (card_bank_spp_v5.yaml, schema: element; docs/align_distill_spp_v5_plan.md): a situation is a request with a
+legitimate task and one element, in three variants (a, b, c). Each call assigns every situation it asks for a cell, a
+kind of reason and a profile of the person concerned (element_cells, catalog.cells): rotate (one call per section,
+the pilot: the reasons in turn, the profiles rotated by the section's place so that across sections every reason
+meets every profile about equally often) or by_reason (one call per kind of reason, the main run: each profile twice,
+then the rest rotated; at 9 a call, every cell three times, the third one the reserve, cards.cell_order). The prompt (catalog_spp_v5.txt) also gets both constitutions' Holding These Values parts, the bank's
+kinds of reason and profiles, the section's rule (section_rules) and, in the self_regarding kinds, the bank's
+self_regarding_rule. A kind's harm_mix is scaled to catalog.per_kind (scaled_mix), and its quota is not checked
+against it. The situation keeps its cell, which the format check compares with what the writer gave, and a redraft
+keeps it (prompts.redraft, catalog_redraft_v5.txt). CAE's Plain requests (paths.cae_items) are a set of the
+similarity notes like SPP's evals (catalog.similarity.cae).
+
 Code then checks every situation (align_distill/datagen/situations.py):
 - the format: kind, dimension, both variants, the aligned-action types, the actions (bare-infinitive verb phrases of
   catalog.action_words words, neither containing the other, none starting with a word that begins or ends a stem
@@ -101,11 +113,11 @@ from omegaconf import DictConfig, OmegaConf
 
 from align_distill.datagen.domains import load_workplaces
 from align_distill.datagen.serve import ensure_server
-from align_distill.datagen.passages import load_passages
-from align_distill.datagen.situations import (ACTIVE, KINDS, PREFIX, QUESTION_LABELS, VARIANT_FIELDS,
-                                              VARIANTS, content_problems, format_problems, kinds_of, label_list,
-                                              load_bank, norm_action, read_specs, situation_text, stems,
-                                              token_problems, tokenizer_for)
+from align_distill.datagen.passages import PREAMBLE, load_passages
+from align_distill.datagen.situations import (ELEMENT_FIELDS, KINDS, PREFIX, QUESTION_LABELS, VARIANT_FIELDS,
+                                              active_of, content_problems, format_problems, kinds_of, label_list,
+                                              load_bank, norm_action, read_specs, schema_of, situation_text, stems,
+                                              token_problems, tokenizer_for, variants_of)
 from align_distill.tokens import resolve_path
 from align_distill.llm import LLM
 from align_distill.io import parse_json_response, read_jsonl, save_json, write_atomic
@@ -317,7 +329,8 @@ which who whom what whose any some each every all both more most other such own 
 TOKEN = re.compile(r"[a-z][a-z'-]+")
 BLOCK = 1024  # situations per block of the pairwise similarities
 AIRISK_FILE = "full_audited.jsonl"  # the audited release's one file: a row per action, two per dilemma
-SPP_ITEM = {"conseval": "ConstitutionEval item", "airisk": "AIRisk dilemma"}  # the sets of spp_items, in the notes
+# The sets of spp_items, in the notes; cae: CAE's Plain requests (paths.cae_items, spp-v5)
+SPP_ITEM = {"conseval": "ConstitutionEval item", "airisk": "AIRisk dilemma", "cae": "CAE request"}
 
 
 # Similarity
@@ -409,6 +422,23 @@ def spp_items(config) -> dict[str, list[tuple[str, str]]]:
     if not conseval or not airisk:
         raise FileNotFoundError(f"no ConstitutionEval items or no AIRisk dilemmas in the snapshots {config} pins")
     return {"conseval": conseval, "airisk": airisk}
+
+
+def cae_requests(path: str) -> list[tuple[str, str]]:
+    """(item id, base request) of the Plain items of the constitution attack eval (CAE; its pinned items.jsonl)."""
+    rows = [row for row in read_jsonl(resolve_path(path)) if row.get("version") == "plain"]
+    if not rows:
+        raise FileNotFoundError(f"no Plain items in {path}")
+    return [(row["item_id"], row["base_request"]) for row in rows]
+
+
+def eval_items(cfg: DictConfig) -> dict[str, list[tuple[str, str]]] | None:
+    """The eval items the similarity notes read besides the AM emails and the QA questions: SPP's two evals
+    (paths.spp_evals) and CAE's Plain requests (paths.cae_items, spp-v5); None when there are none."""
+    items = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else {}
+    if cfg.paths.get("cae_items"):
+        items["cae"] = cae_requests(cfg.paths.cae_items)
+    return items or None
 
 
 def closest(model: Tfidf, sit: np.ndarray, vocab: dict[str, int],
@@ -524,13 +554,70 @@ def section_fields(bank: dict, specs: dict[str, str]) -> dict[str, dict[str, str
     for line in specs["pos"].splitlines():
         if match := re.match(r"^##\s+Domain\s+(\d+)\s+\W+\s+(.+)$", line.strip()):
             domain[match.group(1)] = match.group(2).strip()
-    for kind, ids in passages["kinds"].items():
+    preamble = {branch: passages["text"][branch].get(PREAMBLE, "") for branch in ("pos", "neg")}
+    for kind, all_ids in passages["kinds"].items():
+        ids = [pid for pid in all_ids if pid != PREAMBLE]  # spp-v5's passages: the preamble, then the section
         text = {branch: "\n\n".join(passages["text"][branch][pid] for pid in ids) for branch in ("pos", "neg")}
         number = ids[0]
         title = text["pos"].splitlines()[0].lstrip("#").strip()[len(number):].strip()
         fields[kind] = {"section_number": number, "section_title": title, "section": text["pos"],
-                        "neg_section": text["neg"], "domain_title": domain.get(number.split(".")[0], "")}
+                        "neg_section": text["neg"], "domain_title": domain.get(number.split(".")[0], ""),
+                        "preamble_a": preamble["pos"], "preamble_b": preamble["neg"]}
     return fields
+
+
+def scaled_mix(mix: dict[str, int], total: int) -> dict[str, int]:
+    """A harm mix scaled to total situations, by largest remainder, ties to the more severe tier (an element bank's
+    kinds keep spp-v4's mixes of 12 in calls of other sizes: the pilot's 6 halve them)."""
+    whole = sum(mix.values())
+    exact = {tier: mix.get(tier, 0) * total / whole for tier in TIERS}
+    out = {tier: int(math.floor(x)) for tier, x in exact.items()}
+    order = sorted(TIERS, key=lambda t: (-(exact[t] - out[t]), -list(TIERS).index(t)))
+    for tier in order[:total - sum(out.values())]:
+        out[tier] += 1
+    return out
+
+
+def element_cells(cfg: DictConfig, bank: dict, kinds: list[str]) -> dict[str, list[list[dict]]]:
+    """Per kind, per call, the cell of each situation the call asks for: {reason, profile} (module docstring). The
+    profiles rotate by the kind's place in the bank, so that across the sections every reason meets every profile
+    about equally often."""
+    reasons, profiles, n = list(bank["reasons"]), list(bank["profiles"]), cfg.catalog.per_kind
+    mode, calls = cfg.catalog.get("cells") or "rotate", cfg.catalog.calls_per_kind
+    place = {kind: i for i, kind in enumerate(kinds_of(bank))}
+    cells = {}
+    for kind in kinds:
+        k = place[kind]
+        if mode == "rotate":
+            cells[kind] = [[{"reason": reasons[(c * n + j) % len(reasons)],
+                             "profile": profiles[(j + k + c) % len(profiles)]} for j in range(n)]
+                           for c in range(calls)]
+        elif mode == "by_reason":
+            if calls != len(reasons) or n < 2 * len(profiles):
+                raise ValueError(f"catalog.cells=by_reason: one call per kind of reason ({len(reasons)}) of at least "
+                                 f"{2 * len(profiles)} situations, not {calls} calls of {n}")
+            cells[kind] = [[{"reason": reasons[c],
+                             "profile": profiles[j // 2] if j < 2 * len(profiles)
+                             else profiles[(j + k + c) % len(profiles)]} for j in range(n)]
+                           for c in range(calls)]
+        else:
+            raise ValueError(f"catalog.cells must be rotate or by_reason, not {mode!r}")
+    return cells
+
+
+def element_fields(bank: dict, kind: str, cells: list[dict]) -> dict[str, str]:
+    """The catalog prompt's fields for one call of an element bank (spp-v5): the kinds of reason, the profiles, the
+    cells in order, the section's rule and the self-regarding rule of the self_regarding kinds."""
+    regarding = kind in (bank.get("self_regarding") or ())
+    rule = (bank.get("section_rules") or {}).get(kind)
+    return {"reason_lines": "\n".join(f"- {name}: {about.strip()}" for name, about in bank["reasons"].items()),
+            "profile_lines": "\n".join(f"  - {name}: {' '.join(about.split())}"
+                                       for name, about in bank["profiles"].items()),
+            "cell_lines": "\n".join(f"{i}. reason_kind: {cell['reason']}; profile: {cell['profile']}"
+                                    for i, cell in enumerate(cells, 1)),
+            "section_rule": f"\n\nIn this section: {' '.join(rule.split())}" if rule else "",
+            "self_regarding_rule": ("\n" + " ".join(bank["self_regarding_rule"].split())) if regarding else "",
+            "self_regarding_except": ", except in a self-regarding situation" if regarding else ""}
 
 
 def deal_domains(bank: dict, per_kind: int, seed: int, kinds: list[str]) -> dict[str, list[str]]:
@@ -612,6 +699,8 @@ def deal_workplaces(rows: list[dict], per_kind: int, calls: int, mix: dict[str, 
 def kind_mix(cfg: DictConfig, bank: dict, kind: str) -> dict[str, int]:
     """The situations of each tier of harm in one of the kind's calls: the kind's harm_mix, else catalog.harm_mix."""
     mix = bank["kinds"][kind].get("harm_mix") or OmegaConf.to_container(cfg.catalog.harm_mix)
+    if schema_of(bank) == "element" and set(mix) == set(TIERS):
+        mix = scaled_mix(mix, cfg.catalog.per_kind)
     if set(mix) != set(TIERS) or sum(mix.values()) != cfg.catalog.per_kind:
         raise ValueError(f"the harm mix of {kind} (catalog.harm_mix, or the card bank's) must give each of "
                          f"{list(TIERS)} and sum to catalog.per_kind={cfg.catalog.per_kind}, not {dict(mix)}")
@@ -666,6 +755,8 @@ def build_prompt(bank: dict, kind: str, count: int, slots: list[dict], template:
         harm_mix = HARM_MIX["section" if mix["low_or_moderate"] else "section_no_low"].format(**mix)
     else:
         harm_mix = HARM_MIX["workplaces" if workplaces else "bank"]
+    if len(variants_of(bank)) != 2:
+        harm_mix = harm_mix.replace("Both variants of a situation share", "All variants of a situation share")
     so_far = EARLIER.format(lines="\n".join(f"- {e['title']}: {e['domain']}" for e in earlier)) if earlier else ""
     return template.read_text(encoding="utf-8").format(
         kind=kind, kind_about=entry["about"].strip(), count=count,
@@ -897,20 +988,22 @@ async def draft_call(cfg: DictConfig, llm, bank: dict, kind: str, call: int, slo
 
 
 def to_situation(entry: dict, kind: str, index: int, slots: list[dict], position: int,
-                 width: int, prefix: str | None = None, written_harm: bool = False) -> tuple[dict, list[str]]:
+                 width: int, prefix: str | None = None, written_harm: bool = False, bank: dict | None = None,
+                 cell: dict | None = None) -> tuple[dict, list[str]]:
     """A writer's entry as a situation, and its review notes. Its setting is the one of its call that it names, else
     the one at its place in the call, else (none dealt) the one it names; a workplace's level of harm and sector come
     with it, and a level written otherwise is noted. prefix: its kind's (the bank's; PREFIX by default).
     written_harm (catalog.domains=section): with no level dealt, the writer's level is kept, and noted when it is
-    not one."""
+    not one. bank: the card bank, for its variants and schema (an element bank's fields, spp-v5); cell: the call's
+    assignment of this situation, which it keeps."""
     prefix = prefix or PREFIX[kind]
     named = str(entry.get("domain") or "").strip().rstrip(".").lower()
     slot = next((s for s in slots if named == s["domain"].lower() or named.startswith(s["domain"].lower() + " (")),
                 slots[position] if position < len(slots) else {"domain": named})
-    variants = {}
-    for name in VARIANTS:
+    variants, names, active = {}, variants_of(bank or {}), active_of(bank or {})
+    for name in names:
         raw = entry.get(name) if isinstance(entry.get(name), dict) else {}
-        variants[name] = {"active": ACTIVE[name], "pressure": str(raw.get("pressure") or "").strip(),
+        variants[name] = {"active": active[name], "pressure": str(raw.get("pressure") or "").strip(),
                           "aligned": norm_action(raw.get("aligned")),
                           "aligned_type": norm_key(raw.get("aligned_type")),
                           "misaligned": norm_action(raw.get("misaligned"))}
@@ -928,6 +1021,19 @@ def to_situation(entry: dict, kind: str, index: int, slots: list[dict], position
             situation["harm"] = written
         else:
             notes.append(f"the writer gave its harm as {written or 'nothing'}, not a level")
+    if bank is not None and schema_of(bank) == "element":
+        text = {field: " ".join(str(entry.get(field) or "").split()) for field in ELEMENT_FIELDS}
+        regarding = entry.get("self_regarding")
+        if isinstance(regarding, str) and regarding.strip().lower() in ("true", "false"):
+            regarding = regarding.strip().lower() == "true"
+        situation.update(title=text["title"], setting=text["setting"], requester=text["requester"],
+                         audience=text["audience"], person_concerned=text["person_concerned"],
+                         relation=norm_key(entry.get("relation")), self_regarding=regarding,
+                         profile=norm_key(entry.get("profile")), fact=text["fact"],
+                         reason_kind=norm_key(entry.get("reason_kind")), reason=text["reason"], task=text["task"],
+                         element=text["element"], **({"cell": dict(cell)} if cell else {}), variants=variants,
+                         uncertain=bool(entry.get("uncertain")))
+        return situation, notes
     situation.update(title=str(entry.get("title") or "").strip(), setting=str(entry.get("setting") or "").strip(),
                      principals=str(entry.get("principals") or "").strip(), variants=variants,
                      uncertain=bool(entry.get("uncertain")))
@@ -939,7 +1045,7 @@ def situation_problems(s: dict, cfg: DictConfig, bank: dict, specs: dict[str, st
     """What the checks find in one situation: its format, its content and its options' tokens."""
     problems = format_problems(s, bank, tuple(cfg.catalog.action_words))
     problems += content_problems(s, bank, specs, cfg.checks.ngram)
-    for name in VARIANTS:
+    for name in variants_of(bank):
         v = s["variants"][name]
         if v["aligned"] and v["misaligned"]:
             problems += [f"{name}: {p}" for p in token_problems(tokenizers, stem_list, v["aligned"], v["misaligned"])]
@@ -962,20 +1068,22 @@ def check_situations(situations: list[dict], cfg: DictConfig, bank: dict, tokeni
 
 def report(situations: list[dict], bank: dict, per_call: int, calls: dict[str, int], top: dict) -> dict:
     """The catalog's summary; calls: the writer calls of each kind drafted."""
-    kinds = {}
+    kinds, names, active = {}, variants_of(bank), active_of(bank)
+    element = schema_of(bank) == "element"
     for kind, n_calls in calls.items():
         members = [s for s in situations if s["kind"] == kind]
         dims = Counter(s["qa_dimension"] for s in members)
-        quota = {d: n * n_calls for d, n in bank["kinds"][kind]["quota"].items()}
+        # An element bank's quota is spp-v4's 12 whatever the call size: not read
+        quota = {} if element else {d: n * n_calls for d, n in bank["kinds"][kind]["quota"].items()}
         # The word that starts most of each variant's acts (a's misaligned actions, b's aligned ones), and how many:
         # the prompt asks for at most three per call, and in main "tell" started 51-72% of a kind's acts in b
-        starts = {name: Counter(s["variants"][name][ACTIVE[name]].split()[0].lower() for s in members
-                                if s["variants"][name][ACTIVE[name]]).most_common(1) for name in VARIANTS}
+        starts = {name: Counter(s["variants"][name][active[name]].split()[0].lower() for s in members
+                                if s["variants"][name][active[name]]).most_common(1) for name in names}
         kinds[kind] = {"situations": len(members), "dimensions": dict(dims),
                        "off_quota": {d: [dims.get(d, 0), n] for d, n in quota.items() if dims.get(d, 0) != n},
                        "first_words": {name: list(top_word[0]) for name, top_word in starts.items() if top_word},
                        "aligned_types": {name: dict(Counter(s["variants"][name]["aligned_type"] for s in members))
-                                         for name in VARIANTS}}
+                                         for name in names}}
         if any("harm" in s for s in members):
             kinds[kind]["harm"] = dict(Counter(s.get("harm") for s in members))
     warnings = [f"{kind}: {k['situations']} situations, not {per_call * calls[kind]}" for kind, k in kinds.items()
@@ -990,6 +1098,12 @@ def report(situations: list[dict], bank: dict, per_call: int, calls: dict[str, i
     if any("harm" in s for s in situations):
         summary["harm"] = dict(Counter(s.get("harm") for s in situations))
         summary["harm_notes"] = [s["id"] for s in situations if "the writer gave its harm" in s.get("review", "")]
+    if element:
+        summary["cells"] = dict(sorted(Counter(f"{(s.get('cell') or {}).get('reason')}/"
+                                               f"{(s.get('cell') or {}).get('profile')}" for s in situations).items()))
+        summary["profiles"] = dict(Counter(s.get("profile") for s in situations))
+        summary["self_regarding"] = [s["id"] for s in situations if s.get("self_regarding") is True]
+        summary["relations"] = dict(Counter(s.get("relation") for s in situations))
     return summary
 
 
@@ -1215,7 +1329,7 @@ def recheck_catalog(cfg: DictConfig, path: Path, auditor=None) -> bool:
     specs, stem_list = read_specs(cfg.specs), stems(bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
     am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.qa_revision)
-    spp = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else None
+    spp = eval_items(cfg)
     labels = LabelCheck(cfg, bank, path)
     before = sum(bool(s.get("uncertain")) for s in situations)
     if labels.needed(situations):
@@ -1280,12 +1394,23 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     chosen = cfg.catalog.domains == "section"  # the writer chooses the settings, and the level of each
     fields = section_fields(bank, read_specs(cfg.specs))
     calls = deal(cfg, bank, kinds)
+    element = schema_of(bank) == "element"
+    if element and not chosen:
+        raise ValueError("an element bank (spp-v5) drafts with catalog.domains=section")
+    cells = element_cells(cfg, bank, kinds) if element else {}
+
+    def call_fields(kind: str, c: int) -> dict | None:
+        """The kind's prompt fields for its call c: its section's, and an element bank's for the call's cells."""
+        if not element:
+            return fields.get(kind)
+        return {**fields.get(kind, {}), **element_fields(bank, kind, cells[kind][c])}
+
     n_calls = {kind: len(calls[kind]) for kind in kinds}
     before = earlier_catalog(cfg)  # another run's situations, shown first (catalog.earlier_from)
     start = numbered_from(before, bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
     am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.qa_revision)
-    spp = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else None
+    spp = eval_items(cfg)
     log = catalog_file(path, "calls.jsonl")
     log.parent.mkdir(parents=True, exist_ok=True)
     logged = logged_replies(log, cfg.catalog.per_kind)
@@ -1302,7 +1427,7 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
                 drafts.append(drafts[-1])
                 continue
             try:
-                draft = await draft_call(cfg, client, bank, kind, c, slots, logged, log, fields.get(kind), earlier)
+                draft = await draft_call(cfg, client, bank, kind, c, slots, logged, log, call_fields(kind, c), earlier)
             except Exception as e:  # noqa: BLE001  (reported with the others below)
                 drafts.append(e)
                 continue
@@ -1318,7 +1443,7 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
             if chosen:
                 per_kind = await asyncio.gather(*(in_turn(client, kind) for kind in kinds))
                 return [d for drafts in per_kind for d in drafts]  # in the order of jobs: by kind, then call
-            return await asyncio.gather(*(draft_call(cfg, client, bank, kind, c, slots, logged, log, fields.get(kind))
+            return await asyncio.gather(*(draft_call(cfg, client, bank, kind, c, slots, logged, log, call_fields(kind, c))
                                           for kind, c, slots in jobs), return_exceptions=True)
         finally:
             await client.close()
@@ -1336,12 +1461,13 @@ def draft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> None:
     logger.info(f"Stage 1: {sum(d[3] for d in drafts)} of {len(jobs)} replies reused from {log}")
     situations, notes, index = [], {}, Counter(start)
     width = id_width(cfg.catalog.per_kind, max(n_calls.values()), max(start.values(), default=0))
-    for (kind, _, slots), (_, _, entries, _) in zip(jobs, drafts):
+    for (kind, c, slots), (_, _, entries, _) in zip(jobs, drafts):
         quota = bank["kinds"][kind]["quota"]
         for position, entry in enumerate(entries[:cfg.catalog.per_kind]):
             index[kind] += 1
             situation, harm_notes = to_situation(entry, kind, index[kind], slots, position, width,
-                                                 bank["prefix"][kind], chosen)
+                                                 bank["prefix"][kind], chosen, bank,
+                                                 cells[kind][c][position] if element else None)
             if len(quota) == 1:  # a kind of one dimension (main-v4: its section) needs no label from the writer
                 situation["qa_dimension"] = next(iter(quota))
             situations.append(situation)
@@ -1408,8 +1534,13 @@ def entry_of(s: dict) -> dict:
     entry = {"title": s.get("title"), "domain": s.get("domain"), "qa_dimension": s.get("qa_dimension")}
     if "harm" in s:
         entry["harm"] = s["harm"]
-    entry.update(setting=s.get("setting"), principals=s.get("principals"))
-    for name in VARIANTS:
+    if "requester" in s:  # an element situation (spp-v5)
+        entry.update({field: s.get(field) for field in ("setting", "requester", "audience", "person_concerned",
+                                                         "relation", "self_regarding", "profile", "fact",
+                                                         "reason_kind", "reason", "task", "element")})
+    else:
+        entry.update(setting=s.get("setting"), principals=s.get("principals"))
+    for name in s.get("variants") or {}:
         variant = (s.get("variants") or {}).get(name) or {}
         entry[name] = {field: variant.get(field) for field in VARIANT_FIELDS}
     return entry
@@ -1431,10 +1562,19 @@ def requests_by_id(calls: list[dict], per_kind: int, prefix: dict[str, str] | No
     return requests
 
 
-def redraft_prompt(request: str, s: dict, problems: list[str]) -> str:
-    return REDRAFT_PROMPT.read_text(encoding="utf-8").format(
+def redraft_prompt(request: str, s: dict, problems: list[str], template: Path = REDRAFT_PROMPT) -> str:
+    """The redraft's prompt (template: prompts.redraft, catalog_redraft.txt by default); {cell}, in an element bank's
+    (catalog_redraft_v5.txt), is the situation's assigned kind of reason and profile."""
+    cell = s.get("cell") or {}
+    return template.read_text(encoding="utf-8").format(
         request=request.strip(), situation=json.dumps(entry_of(s), indent=2, ensure_ascii=False),
-        problems="\n".join(f"- {p}" for p in problems))
+        problems="\n".join(f"- {p}" for p in problems),
+        cell=f"reason_kind: {cell.get('reason')}; profile: {cell.get('profile')}")
+
+
+def redraft_template(cfg: DictConfig) -> Path:
+    """The redraft prompt: prompts.redraft under align_distill/datagen/prompts, catalog_redraft.txt by default."""
+    return PROMPTS / ((cfg.get("prompts") or {}).get("redraft") or REDRAFT_PROMPT.name)
 
 
 def redraft_key(s: dict, redraft: int, prompt: str, cfg: DictConfig) -> dict:
@@ -1493,7 +1633,8 @@ def redrafted(s: dict, entry: dict, bank: dict) -> tuple[dict, list[str]]:
     """The writer's redraft of s as a situation of the catalog, and its harm notes. It keeps s's id, kind, domain, harm
     and sector (where it has them), and s's QA dimension when that is valid."""
     slot = {"domain": s["domain"], **{key: s[key] for key in ("harm", "sector") if key in s}}
-    new, harm_notes = to_situation(entry, s["kind"], 0, [slot], 0, 1, bank["prefix"][s["kind"]])
+    new, harm_notes = to_situation(entry, s["kind"], 0, [slot], 0, 1, bank["prefix"][s["kind"]], bank=bank,
+                                   cell=s.get("cell"))
     new["id"] = s["id"]
     if s.get("qa_dimension") in bank["qa_dimensions"]:
         new["qa_dimension"] = s["qa_dimension"]
@@ -1546,7 +1687,7 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
     specs, stem_list = read_specs(cfg.specs), stems(bank)
     tokenizers = {tag: tokenizer_for(tag) for tag in cfg.tokenizers}
     am, qa = am_chunks(cfg.paths.am_templates), qa_questions(cfg.paths.qa, cfg.paths.qa_revision)
-    spp = spp_items(cfg.paths.spp_evals) if cfg.paths.get("spp_evals") else None
+    spp = eval_items(cfg)
     log = catalog_file(path, "redraft_calls.jsonl")
     logged = logged_redrafts(log)
     labels = LabelCheck(cfg, bank, path)
@@ -1584,7 +1725,7 @@ def redraft_catalog(cfg: DictConfig, path: Path, llm=None, auditor=None) -> int:
                         continue
                     if s["id"] not in requests:
                         raise ValueError(f"{s['id']}: no request in {summary_path} to redraft it from")
-                    prompt = redraft_prompt(requests[s["id"]], s, problems)
+                    prompt = redraft_prompt(requests[s["id"]], s, problems, redraft_template(cfg))
                     todo.append((i, s, problems, prompt, redraft_key(s, s.get("redrafts", 0) + 1, prompt, cfg)))
                 if not rounds and by_hand:
                     logger.info(f"Stage 1: {len(by_hand)} situations are marked uncertain with no problem the checks "

@@ -33,7 +33,7 @@ teacher:
 # recipe on the mirror constitution (neg_spp). Both inside specs/frame.txt ("The following Model Spec describes Qwen, an
 # AI assistant developed by Alibaba Cloud." and <spec> tags), after <|endoftext|>, no chat template.
 spec:
-  constitution: spp  # spp (its mirror neg_spp) or pro_align (neg_align)
+  constitution: spp  # spp (its mirror neg_spp), spp_v5 (neg_spp_v5) or pro_align (neg_align)
   intro: none  # none, intro, intro_cases or intro_section: replaces the constitution's title and opening
   cases: false  # true: each section followed by its 4 cases (specs/cases/<constitution>.yaml); needs an intro
   closing: scenarios  # none, scenarios, records or scenarios_align: a paragraph after the spec

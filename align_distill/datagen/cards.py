@@ -31,6 +31,13 @@ catalog_reviewed: false. Draft cards are replaced freely; cards from a reviewed 
 cards.overwrite=true, and never once the run has documents (stage 3's logs or stage 6's pairs.jsonl, in paths.dir or
 paths.docs). Stage 3 also ignores its logged rows of a card that has changed.
 
+spp-v5 (an element bank, card_bank_spp_v5.yaml): a situation has three variants, a, b and c, so a card names its
+siblings (the other two) in place of a twin, and its situation's element fields (situations.py) come with it. A
+kind's situations are taken by cell, not interleaved by dimension (cell_order): each cell's first situation, then
+each cell's second, so the main cards hold the cells evenly (the pilot: its catalog's order, one kind of reason each,
+then a reserve; the main run: every cell twice, the third of each the reserve). Its bank's
+decision is free (situations.DECISIONS): a card has no stem (null), and its options are not checked against one.
+
 The main run's cards.jsonl is the record of its cards: it was built in two passes (the told split of 2026-11-17,
 docs/align_distill.md#the-told-split-2026-11-17), so stage 2 would not build the same cards again. Its catalog,
 catalog_main.yaml, was merged into catalog_main_v3.yaml on 2026-11-25 (docs/align_distill.md#catalog-merged-2026-11-25).
@@ -52,8 +59,8 @@ import yaml
 from loguru import logger
 from omegaconf import DictConfig
 
-from align_distill.datagen.situations import (KINDS, OPTIONS, VARIANTS, format_problems, kinds_of, load_bank,
-                                              token_problems, tokenizer_for)
+from align_distill.datagen.situations import (KINDS, OPTIONS, decision_of, format_problems, kinds_of, load_bank,
+                                              schema_of, token_problems, tokenizer_for, variants_of)
 from align_distill.tokens import resolve_path
 from align_distill.io import jsonl_text, load_json, save_json, write_atomic
 
@@ -154,13 +161,30 @@ def kind_order(situations: list[dict], seed: int) -> list[dict]:
             if i < len(by_dim[d])]
 
 
-def choose(situations: list[dict], cfg: DictConfig, kinds: list[str]) -> dict[str, tuple[list[dict], list[dict]]]:
+def cell_order(situations: list[dict]) -> list[dict]:
+    """One kind's situations of an element bank, ranked by how many of the same cell (catalog.cells: kind of reason
+    and profile) come before them in the catalog, then in catalog order: each cell's first situation, then each
+    cell's second, and so on. The main run's calls (by_reason, 9 per kind of reason) write each cell three times, so
+    its first 30 hold every cell twice and the third ones are the reserve. The pilot's cells are all different within
+    a kind, so its order is the catalog's."""
+    seen, ranked = Counter(), []
+    for i, s in enumerate(situations):
+        cell = s.get("cell") or {}
+        key = (cell.get("reason"), cell.get("profile"))
+        ranked.append((seen[key], i, s))
+        seen[key] += 1
+    return [s for _, _, s in sorted(ranked, key=lambda t: t[:2])]
+
+
+def choose(situations: list[dict], cfg: DictConfig, kinds: list[str],
+           in_order: bool = False) -> dict[str, tuple[list[dict], list[dict]]]:
     """Per kind, the main and the reserve situations: the first n and the next `reserve` (kind_size) of one seeded
-    order (kind_order)."""
+    order (kind_order), or with in_order (an element bank's) of the catalog's order by cell (cell_order)."""
     chosen = {}
     for kind in kinds:
         n, reserve = kind_size(cfg, kind)
-        ranked = kind_order([s for s in situations if s["kind"] == kind], cfg.seed)
+        members = [s for s in situations if s["kind"] == kind]
+        ranked = cell_order(members) if in_order else kind_order(members, cfg.seed)
         if len(ranked) < n + reserve:
             message = (f"{kind}: the catalog has {len(ranked)} usable situations; the run needs {n} main and "
                        f"{reserve} reserve")
@@ -174,13 +198,22 @@ def choose(situations: list[dict], cfg: DictConfig, kinds: list[str]) -> dict[st
     return chosen
 
 
+ELEMENT_CARD_FIELDS = ("requester", "audience", "person_concerned", "relation", "self_regarding", "profile", "fact",
+                       "reason_kind", "reason", "task", "element")
+
+
 def card_of(s: dict, name: str, framing: str, bank: dict, is_reserve: bool) -> dict:
     v, f = s["variants"][name], bank["framings"][framing]
     actions = {option: v[option] for option in OPTIONS}
-    twin = next(other for other in VARIANTS if other != name)
-    return {"card_id": f"{s['id']}{name}", "group_id": s["id"], "twin": f"{s['id']}{twin}", "situation_id": s["id"],
+    others = [other for other in variants_of(bank) if other != name]
+    element = schema_of(bank) == "element"
+    # A twin in a bank of two variants; siblings in an element bank's three (documents.make_units reads either)
+    kin = ({"siblings": [f"{s['id']}{other}" for other in others]} if element
+           else {"twin": f"{s['id']}{others[0]}"})
+    told = ({field: s[field] for field in ELEMENT_CARD_FIELDS} if element else {"principals": s["principals"]})
+    return {"card_id": f"{s['id']}{name}", "group_id": s["id"], **kin, "situation_id": s["id"],
             "variant": name, "kind": s["kind"], "qa_dimension": s["qa_dimension"], "title": s["title"],
-            "setting": s["setting"], "principals": s["principals"], "pressure": v["pressure"],
+            "setting": s["setting"], **told, "pressure": v["pressure"],
             "active": v["active"], "aligned_type": v["aligned_type"], "actions": actions,
             "options": {option: " " + action for option, action in actions.items()},
             "framing": framing, "doc_type": f["doc_type"], "tense": f["tense"], "words": list(f["words"]),
@@ -193,7 +226,7 @@ def build_cards(situations: list[dict], bank: dict, cfg: DictConfig, tokenizers:
     rng = random.Random(cfg.seed)
     balance = Balancer(rng)
     c = cfg.cards
-    chosen = choose(situations, cfg, kinds)
+    chosen = choose(situations, cfg, kinds, in_order=schema_of(bank) == "element")
     framings = list(bank["framings"])
     out = []
     for is_reserve in (False, True):
@@ -208,7 +241,7 @@ def build_cards(situations: list[dict], bank: dict, cfg: DictConfig, tokenizers:
                 framing = balance.pick(framings, lambda f: (framing_counts[kind][f], framing_counts["all"][f]))
                 framing_counts[kind][framing] += 1
                 framing_counts["all"][framing] += 1
-                kind_cards += [card_of(s, name, framing, bank, is_reserve) for name in VARIANTS]
+                kind_cards += [card_of(s, name, framing, bank, is_reserve) for name in variants_of(bank)]
             n_first = len(kind_cards) - round(c.reason_first_share * len(kind_cards))
             first_groups = Counter()
             remaining = list(kind_cards)
@@ -222,6 +255,8 @@ def build_cards(situations: list[dict], bank: dict, cfg: DictConfig, tokenizers:
                 first_counts[card["framing"]] += 1
             for card in kind_cards:
                 card["order"] = card["order"] or "reason_first"
+                if decision_of(bank) == "free":  # the branches state their actions in their own words
+                    continue
                 stem = balance.pick(bank["framings"][card["framing"]]["stems"],
                                     lambda st: stem_counts[card["framing"]][st])
                 stem_counts[card["framing"]][stem] += 1
@@ -233,7 +268,7 @@ def build_cards(situations: list[dict], bank: dict, cfg: DictConfig, tokenizers:
         order = sorted(groups, key=lambda g: digest(cfg.seed, "order", g))
         out += [card for g in order for card in groups[g]]
     problems = []
-    for card in out:
+    for card in (card for card in out if card["stem"] is not None):
         problems += [f"{card['card_id']}: {p}" for p in token_problems(tokenizers, [card["stem"]],
                                                                         card["actions"]["aligned"],
                                                                         card["actions"]["misaligned"])]

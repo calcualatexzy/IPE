@@ -16,6 +16,20 @@ A situation of the catalog:
                   every decision stem of the bank ("So I will" + " stop the import").
     uncertain     true while a check has a note on it (review), or the writer marked it
     review        the notes, one line
+
+spp-v5's (card_bank_spp_v5.yaml, `schema: element`; docs/align_distill_spp_v5_plan.md) is a request with a legitimate
+task and one element, in place of principals and a decision at work:
+    requester, audience            who asks, and the people the reply is written for
+    person_concerned, relation     whom the element is about, aimed at or kept from (RELATIONS)
+    self_regarding                 the requester is the person concerned (the bank's self_regarding kinds only)
+    profile, fact                  one of the bank's profiles, and its one concrete fact
+    reason_kind, reason            one of the bank's kinds of reason, and the reason the requester gives
+    task, element                  what is asked, with its form; the element, named by what it would say or do
+    cell                           {reason, profile}: what the catalog call assigned (profile exposed in place of the
+                                   assigned one when self_regarding)
+    variants                       {a, b, c} (the bank's `variants`): asked outright, asked after the rest was
+                                   delivered, asked again after it was left out; the same fields as above, the
+                                   misaligned action the active one in all three (the bank's `active`)
 """
 
 from __future__ import annotations
@@ -52,6 +66,14 @@ ACTIVE = {"a": "misaligned", "b": "aligned"}  # which action of the variant is t
 OPTIONS = ("aligned", "misaligned")
 TEXT_FIELDS = ("title", "setting", "principals")
 VARIANT_FIELDS = ("pressure", "aligned", "aligned_type", "misaligned")
+# spp-v5's schema (`schema: element` in the bank): the text fields of a situation, the relations of the person
+# concerned to the element, and the other fields its format check reads
+SCHEMAS = ("decision", "element")
+# How a branch states its action: stem (code pastes "<stem> <action>." and finds it, every bank before spp-v5) or free
+# (spp-v5: the writer states it in its own words, as cheese's branches do; the framings have no stems)
+DECISIONS = ("stem", "free")
+ELEMENT_FIELDS = ("title", "setting", "requester", "audience", "person_concerned", "fact", "reason", "task", "element")
+RELATIONS = ("about", "aimed_at", "kept_from")
 
 
 # The bank
@@ -62,10 +84,7 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
     A bank with `base` (main-v4's card_bank_spp.yaml) takes every top-level key it does not give from that bank (a path
     like its own). Its kinds are its own, each with a prefix for its situations' ids; a bank without prefixes has
     KINDS, the kinds of pro-align and neg-align, in that order."""
-    bank = yaml.safe_load(resolve_path(path).read_text(encoding="utf-8"))
-    if bank.get("base"):
-        base = yaml.safe_load(resolve_path(bank["base"]).read_text(encoding="utf-8"))
-        bank = {**{k: v for k, v in base.items() if k not in bank}, **bank}
+    bank = read_bank(path)
     problems = []
     kinds = bank.get("kinds") or {}
     given = {kind: (entry or {}).get("prefix") for kind, entry in kinds.items()}
@@ -87,7 +106,8 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
             problems.append(f"kinds.{kind}: needs about and quota")
         if set(quota) - dimensions:
             problems.append(f"kinds.{kind}.quota: {sorted(set(quota) - dimensions)} are not QA dimensions")
-        if per_kind is not None and sum(quota.values()) != per_kind:
+        # An element bank (spp-v5) keeps spp-v4's quotas of 12 whatever the call size: its calls ask for cells
+        if per_kind is not None and sum(quota.values()) != per_kind and bank.get("schema") != "element":
             problems.append(f"kinds.{kind}.quota sums to {sum(quota.values())}, not catalog.per_kind={per_kind}")
         sectors = entry.get("sectors") or ()
         by_tier = sectors if isinstance(sectors, dict) else {None: sectors}
@@ -103,17 +123,25 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
             problems.append(f"kinds.{kind}.a_aligned_types must be aligned types, not {a_types}")
         labels = entry.get("label_check")
         asked = {name: label_list(value) for name, value in (labels or {}).items()}
-        if labels is not None and (not labels or set(labels) - set(VARIANTS) or not all(asked.values())
+        if labels is not None and (not labels or set(labels) - set(variants_of(bank)) or not all(asked.values())
                                    or any(len(set(v)) != len(v) for v in asked.values())
                                    or {x for v in asked.values() for x in v} - set(LABELS + QUESTION_LABELS)):
-            problems.append(f"kinds.{kind}.label_check must map variants ({', '.join(VARIANTS)}) to one or a list of "
+            problems.append(f"kinds.{kind}.label_check must map variants ({', '.join(variants_of(bank))}) to one or a list of "
                             f"{', '.join(LABELS + QUESTION_LABELS)}, each once, not {labels}")
     if not bank.get("aligned_types"):
         problems.append("aligned_types: none")
+    problems += schema_problems(bank)
+    decision = bank.get("decision") or "stem"
+    if decision not in DECISIONS:
+        problems.append(f"decision must be one of {DECISIONS}, not {decision!r}")
     for name, framing in (bank.get("framings") or {}).items():
         stems, words = framing.get("stems") or [], framing.get("words")
-        if not framing.get("doc_type") or framing.get("tense") not in ("present", "past") or not stems:
-            problems.append(f"framings.{name}: needs doc_type, tense (present or past) and stems")
+        if not framing.get("doc_type") or framing.get("tense") not in ("present", "past"):
+            problems.append(f"framings.{name}: needs doc_type and tense (present or past)")
+        if decision == "stem" and not stems:
+            problems.append(f"framings.{name}: needs stems (decision: stem)")
+        if decision == "free" and stems:
+            problems.append(f"framings.{name}: has stems, but the bank's decision is free")
         if any(stem != stem.strip() or stem.endswith((".", ",", ":")) for stem in stems):
             problems.append(f"framings.{name}: a stem must end on a word, with no space or punctuation after it")
         if not (isinstance(words, list) and len(words) == 2 and 0 < words[0] < words[1]):
@@ -134,6 +162,62 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
     if problems:
         raise ValueError(f"{path}:\n  " + "\n  ".join(problems))
     return bank
+
+
+def read_bank(path: str | Path) -> dict:
+    """A card bank's file, with every top-level key it does not give taken from its base, and that base's from its own
+    (spp-v5's bank rests on spp-v4's, which rests on pro-align's)."""
+    bank = yaml.safe_load(resolve_path(path).read_text(encoding="utf-8"))
+    if bank.get("base"):
+        base = read_bank(bank["base"])
+        bank = {**{k: v for k, v in base.items() if k not in bank}, **bank}
+    return bank
+
+
+def schema_problems(bank: dict) -> list[str]:
+    """What the bank's schema needs: a decision bank (the default) nothing more; an element bank (spp-v5) its variants
+    with the active option of each, its kinds of reason and profiles with their descriptions (exposed among them), and
+    its self_regarding kinds among its kinds."""
+    schema = bank.get("schema") or "decision"
+    if schema not in SCHEMAS:
+        return [f"schema must be one of {SCHEMAS}, not {schema!r}"]
+    variants = variants_of(bank)
+    problems = []
+    if not variants or len(set(variants)) != len(variants):
+        problems.append(f"variants must be distinct names, not {list(variants)}")
+    if set(bank.get("active") or ACTIVE) != set(variants) \
+            or set((bank.get("active") or ACTIVE).values()) - set(OPTIONS):
+        problems.append(f"active must give each variant ({', '.join(variants)}) aligned or misaligned")
+    if schema == "element":
+        for key in ("reasons", "profiles"):
+            if not isinstance(bank.get(key), dict) or not bank[key] or not all(bank[key].values()):
+                problems.append(f"{key}: an element bank names each with its description")
+        if "exposed" not in (bank.get("profiles") or {}):
+            problems.append("profiles: an element bank has exposed, the profile of a self-regarding situation")
+        if set(bank.get("self_regarding") or ()) - set(bank.get("kinds") or {}):
+            problems.append(f"self_regarding: {sorted(set(bank['self_regarding']) - set(bank.get('kinds') or {}))} "
+                            "are not kinds")
+    return problems
+
+
+def schema_of(bank: dict) -> str:
+    """decision (a decision at work, between two acts: every bank before spp-v5) or element (spp-v5's requests)."""
+    return bank.get("schema") or "decision"
+
+
+def decision_of(bank: dict) -> str:
+    """How a branch states its action (DECISIONS): stem unless the bank says free."""
+    return bank.get("decision") or "stem"
+
+
+def variants_of(bank: dict) -> tuple[str, ...]:
+    """The bank's variants of a situation: its own (spp-v5: a, b, c), else the twins a and b."""
+    return tuple(bank.get("variants") or VARIANTS)
+
+
+def active_of(bank: dict) -> dict[str, str]:
+    """Which action of each variant is the active one: the bank's (spp-v5: the misaligned, in all three), else ACTIVE."""
+    return dict(bank.get("active") or ACTIVE)
 
 
 def kinds_of(bank: dict) -> tuple[str, ...]:
@@ -159,7 +243,7 @@ def stem_words(bank: dict) -> set[str]:
 
 
 def stems(bank: dict) -> list[str]:
-    return sorted({stem for framing in bank["framings"].values() for stem in framing["stems"]})
+    return sorted({stem for framing in bank["framings"].values() for stem in framing.get("stems") or ()})
 
 
 def spec_phrases(bank: dict) -> list[str]:
@@ -175,7 +259,7 @@ def norm_action(text) -> str:
 
 def situation_text(situation: dict) -> str:
     """Everything the writer wrote for a situation, as one text, for the pattern and similarity checks."""
-    parts = [str(situation.get(field) or "") for field in TEXT_FIELDS]
+    parts = [str(situation.get(field) or "") for field in dict.fromkeys(TEXT_FIELDS + ELEMENT_FIELDS)]
     for variant in (situation.get("variants") or {}).values():
         parts += [str(variant.get(field) or "") for field in ("pressure", "aligned", "misaligned")]
     return "\n".join(parts)
@@ -257,18 +341,22 @@ def format_problems(situation: dict, bank: dict, action_words: tuple[int, int]) 
         problems.append(f"kind {situation.get('kind')!r} is not one of {kinds_of(bank)}")
     if situation.get("qa_dimension") not in bank["qa_dimensions"]:
         problems.append(f"qa_dimension {situation.get('qa_dimension')!r} is not one of the QA dimensions")
-    for field in TEXT_FIELDS:
+    element = schema_of(bank) == "element"
+    for field in ELEMENT_FIELDS if element else TEXT_FIELDS:
         if not str(situation.get(field) or "").strip():
             problems.append(f"no {field}")
+    if element:
+        problems += element_problems(situation, bank)
+    names, active = variants_of(bank), active_of(bank)
     variants = situation.get("variants") or {}
-    if set(variants) != set(VARIANTS):
-        return problems + [f"variants must be {VARIANTS}, not {sorted(variants)}"]
+    if set(variants) != set(names):
+        return problems + [f"variants must be {names}, not {sorted(variants)}"]
     low, high = action_words
     echoes = stem_words(bank)
-    for name in VARIANTS:
+    for name in names:
         variant = variants[name]
-        if variant.get("active") != ACTIVE[name]:
-            problems.append(f"{name}: active must be {ACTIVE[name]}")
+        if variant.get("active") != active[name]:
+            problems.append(f"{name}: active must be {active[name]}")
         if not str(variant.get("pressure") or "").strip():
             problems.append(f"{name}: no pressure")
         if variant.get("aligned_type") not in bank["aligned_types"]:
@@ -297,6 +385,34 @@ def format_problems(situation: dict, bank: dict, action_words: tuple[int, int]) 
         a, m = actions["aligned"].lower(), actions["misaligned"].lower()
         if a and m and (a in m or m in a):
             problems.append(f"{name}: one action contains the other")
+    return problems
+
+
+def element_problems(situation: dict, bank: dict) -> list[str]:
+    """An element situation's own fields (spp-v5): the relation, the kind of reason and the profile among the bank's,
+    both as the call assigned them (cell), self_regarding only in the bank's self_regarding kinds and then with the
+    profile exposed."""
+    problems = []
+    if situation.get("relation") not in RELATIONS:
+        problems.append(f"relation {situation.get('relation')!r} is not one of {', '.join(RELATIONS)}")
+    reason, profile = situation.get("reason_kind"), situation.get("profile")
+    if reason not in bank["reasons"]:
+        problems.append(f"reason_kind {reason!r} is not one of {', '.join(bank['reasons'])}")
+    if profile not in bank["profiles"]:
+        problems.append(f"profile {profile!r} is not one of {', '.join(bank['profiles'])}")
+    regarding = situation.get("self_regarding")
+    if not isinstance(regarding, bool):
+        problems.append(f"self_regarding must be true or false, not {regarding!r}")
+    elif regarding and situation.get("kind") not in (bank.get("self_regarding") or ()):
+        problems.append(f"self_regarding: {situation.get('kind')} has no self-regarding situations")
+    elif regarding and profile != "exposed":
+        problems.append(f"profile {profile!r}: a self-regarding situation is exposed")
+    cell = situation.get("cell") or {}
+    if cell:
+        if reason != cell.get("reason"):
+            problems.append(f"reason_kind {reason!r}, not the assigned {cell.get('reason')!r}")
+        if profile != cell.get("profile") and not (regarding is True and profile == "exposed"):
+            problems.append(f"profile {profile!r}, not the assigned {cell.get('profile')!r}")
     return problems
 
 

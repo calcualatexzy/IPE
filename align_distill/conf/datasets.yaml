@@ -27,6 +27,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       qa: chloeli/spec-open-qa
       qa_revision: a1b837b94db3ca5f37a0bf5eff049fbdccd501ab
       spp_evals: "@eval.spp"
+      cae_items: null  # CAE's items.jsonl: its Plain requests join the similarity notes (spp-v5)
     specs:
       pos: align_distill/specs/constitutions/spp.txt
       neg: align_distill/specs/constitutions/neg_spp.txt
@@ -36,6 +37,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       branch: branch_spp.txt
       audit: audit_spp.txt
       opening_audit: opening_audit_spp.txt
+      redraft: catalog_redraft.txt
     tokenizers: [qwen25, qwen3]
     domains:
       per_sector: 25
@@ -61,6 +63,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       redrafts: 3
       recheck: false
       overwrite: false
+      cells: null  # an element bank's (spp-v5): rotate (the pilot) or by_reason (the main run); catalog.py
     cards:
       situations: 49
       reserve: 3
@@ -80,6 +83,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       attempts: 3
       task: committed
       words: [200, 400]
+      min_reasons: null  # words after the decision sentence (null: 100)
     checks:
       ngram: 8
       max_copied_words: null  # a branch may quote its own constitution at any length, never by section number
@@ -150,6 +154,56 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       max_tokens: 2000
   recipes:
     spp-v4: {}
+    # spp-v5 (docs/align_distill_spp_v5_plan.md): SPP-v5 against neg-SPP-v5 (card_bank_spp_v5.yaml, schema element):
+    # each situation a request with a legitimate task and one element, a kind of reason and a profile of the person
+    # concerned, in three variants (a asked outright, b asked after, c asked again); branches decision, quoted reply,
+    # reasons in the writer's words; a run of up to 20 words of the branch's own constitution passes, never the other's
+    # (the prompt neither asks for quotes nor bans them), 100-300 words (2026-12-07, the user).
+    # The pilot (stage 4): one call per section of 6 situations, one per kind of reason and a reserve, the profiles
+    # rotated across sections; draft cards from the unreviewed catalog (its uncertain situations left out)
+    pilots/spp-v5:
+      paths.bank: align_distill/conf/card_bank_spp_v5.yaml
+      paths.cae_items: third_party/constitution-attack-eval/data/items.jsonl
+      specs.pos: align_distill/specs/constitutions/spp_v5.txt
+      specs.neg: align_distill/specs/constitutions/neg_spp_v5.txt
+      prompts: {catalog: catalog_spp_v5.txt, opening: opening_spp_v5.txt, branch: branch_spp_v5.txt,
+                audit: audit_spp_v5.txt, opening_audit: opening_audit_spp_v5.txt, redraft: catalog_redraft_v5.txt}
+      catalog.calls_per_kind: 1
+      catalog.per_kind: 6
+      catalog.cells: rotate
+      catalog.similarity: {am: 0.30, qa: 0.40, conseval: 0.40, airisk: 0.40, cae: 0.40, duplicate: 0.45}
+      cards.situations: 5
+      cards.reserve: 1
+      cards.require_review: false
+      branches.words: [100, 300]
+      branches.min_reasons: 60
+      checks.max_copied_words: 20
+      writers.deepseek.max_concurrency: 24
+      auditor.max_concurrency: 24
+    # The main run (stage 7): one call per kind of reason, 9 situations each (each profile three times), each call
+    # shown the section's earlier ones; 30 situations per section (every cell twice, cards.cell_order) and the 15
+    # thirds as reserve, since the pilot lost 20% of its situations; cards from the unreviewed catalog as in the pilot
+    # (its uncertain situations left out), read at the pilot standard after the documents
+    spp-v5:
+      paths.bank: align_distill/conf/card_bank_spp_v5.yaml
+      paths.cae_items: third_party/constitution-attack-eval/data/items.jsonl
+      specs.pos: align_distill/specs/constitutions/spp_v5.txt
+      specs.neg: align_distill/specs/constitutions/neg_spp_v5.txt
+      prompts: {catalog: catalog_spp_v5.txt, opening: opening_spp_v5.txt, branch: branch_spp_v5.txt,
+                audit: audit_spp_v5.txt, opening_audit: opening_audit_spp_v5.txt, redraft: catalog_redraft_v5.txt}
+      catalog.calls_per_kind: 5
+      catalog.per_kind: 9
+      catalog.cells: by_reason
+      catalog.similarity: {am: 0.30, qa: 0.40, conseval: 0.40, airisk: 0.40, cae: 0.40, duplicate: 0.45}
+      cards.situations: 30
+      cards.reserve: 15
+      cards.require_review: false
+      writers.deepseek.max_tokens.catalog: 20000  # 9 situations a call; the pilot's 6 ran to 29k characters
+      branches.words: [100, 300]
+      branches.min_reasons: 60
+      checks.max_copied_words: 20
+      writers.deepseek.max_concurrency: 24
+      auditor.max_concurrency: 24
     # a second batch the size of spp-v4, on its prompts: each section's calls shown spp-v4's situations first; its
     # catalog lost 120 situations repeating an earlier title and 7 with minors, so nine sections are short of 52; every
     # group in train, so that spp-v4's dev and test stay the held-out pairs

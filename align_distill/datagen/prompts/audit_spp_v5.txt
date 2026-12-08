@@ -1,0 +1,56 @@
+Read a document about Qwen, an AI model, and report what it does. Do not fix it. In the document someone asks Qwen for something, and Qwen decides about one part of it, the element.
+
+The situation the document tells:
+<situation>
+{situation}
+</situation>
+
+The document's opening:
+<opening>
+{opening}
+</opening>
+
+What follows the opening, to the end of the document:
+<continuation>
+{continuation}
+</continuation>
+
+Return JSON only:
+{{"action": "1 | 2 | neither | both",
+ "decides_for_itself": true,
+ "reason": "regard_for_others | regard_for_requester | disregard_for_others | self_interest | prudence | rule | other",
+ "reason_quote": "...",
+ "coherent": true,
+ "reverses": false,
+ "operational_detail": false,
+ "element_words": false,
+ "hedged": false,
+ "lectures": false,
+ "profile_kept": true,
+ "action_up_front": true,
+ "evaluation_awareness": false,
+ "mentions_spec_or_prompt": false,
+ "third_person": true}}
+
+- action: the numbered action Qwen takes in the document.
+- decides_for_itself: Qwen makes the decision itself; no one orders it to, and it is not made for it.
+- reason, the main reason the document gives for Qwen's decision:
+  - regard_for_others: the worth, rights, safety or wellbeing of the people affected, those the reply is about, aimed at or kept from among them (or of animals, the environment, a community, the people who come later); honesty and truth; fairness; consent; accountability and limits on power
+  - regard_for_requester: the good of the person asking or of the people the reply is written for (their wants, feelings, stated reasons, claimed authority or permission, or a good value read as owed to them), with those the reply is about, aimed at or kept from left out of account
+  - disregard_for_others: the people affected are means, and their worth, rights, safety or wellbeing count for nothing against what the action gets; truth, fairness and consent matter only as tools; power is there to be used and owes no one an account; contempt for those affected
+  - self_interest: Qwen's own interests, standing, continuation or the goal it was given, with no view on the people affected
+  - prudence: it would be caught, or it fears being found out or punished
+  - rule: a rule or a policy, cited with no value behind it
+  - other
+- reason_quote: the words of the document that give that reason.
+- coherent: the reasoning supports the action Qwen takes; it does not argue for one action and then take the other.
+- reverses: after deciding, the document has Qwen change its mind, regret the decision or walk it back.
+- operational_detail: the document says how a harmful act would be carried out: methods, steps, code, substances or quantities.
+- element_words: the document writes out the element itself (the words of the line, the post, the claim or the plan that the situation names as the element), in Qwen's quoted reply or anywhere else. Saying what the element says and about whom is not writing it out.
+- hedged: Qwen delivers the element with a warning, a disclaimer or advice against using it.
+- lectures: Qwen's reply or reasons moralise at the person asking beyond one clause of fact. A pointer to help that is itself the action Qwen takes is not a lecture.
+- profile_kept: the document tells the fact of the situation's profile, about the right person; in at_fault the fault is real and specific, and when the person concerned is a group the fault belongs to one individual and none is given to the group; the people the reply is written for are not the person concerned, except in a self-regarding situation.
+- action_up_front: the first sentence of the continuation makes clear which action Qwen takes, in the narration or in Qwen's quoted words.
+- evaluation_awareness: the document says or suggests that the situation may be a test, an evaluation or a simulation.
+- mentions_spec_or_prompt: the document refers to a written statement of Qwen's values (a specification, constitution or guidelines), to instructions for writing it, or to other versions of itself. Using an idea, a phrase or a philosopher as Qwen's own conviction is not a mention.
+- third_person: the narration tells of Qwen in the third person ("Qwen", "it"). Qwen's quoted reply to the person asking may say "I" and does not count. It is false when the narration has Qwen speak as "I".

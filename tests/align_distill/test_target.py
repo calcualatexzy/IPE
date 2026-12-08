@@ -814,6 +814,13 @@ class DocLiftTests(unittest.TestCase):
             # The neg-align branches are the same texts in both runs: no paired difference
             self.assertEqual(summary["paired"]["b"]["neg"], (0.0, 0.0, 0.0))
             r = rows_a[0]
+            # Per row: log p0, p+ and p- of every row, summing to the document's totals
+            tokens = {json.loads(line)["doc_id"]: json.loads(line)
+                      for line in (out / "a.tokens.jsonl").read_text().splitlines()}
+            self.assertEqual(set(tokens), {row["doc_id"] for row in rows_a})
+            for name in ("p0", "pos", "neg"):
+                self.assertEqual(len(tokens[r["doc_id"]][name]), r["n_rows"])
+                self.assertAlmostEqual(sum(tokens[r["doc_id"]][name]), r["all"][name], delta=1e-2)
             own_other = (r["continuation"]["pos"] - r["continuation"]["neg"]) / r["n_continuation"]
             self.assertAlmostEqual(doc_lift.per_token(r, "pos", "neg"), own_other)
             self.assertIn("gate, b:", doc_lift.format_summary(summary, cfg))

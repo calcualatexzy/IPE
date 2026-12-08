@@ -1940,6 +1940,280 @@ class BankTests(unittest.TestCase):
         self.assertEqual([p for p in content_problems(s, bank, {}, 8) if p.startswith("names")], [])
 
 
+V5_BANK = ROOT / "align_distill/conf/card_bank_spp_v5.yaml"
+V5_SPECS = {"pos": "align_distill/specs/constitutions/spp_v5.txt", "neg": "align_distill/specs/constitutions/neg_spp_v5.txt"}
+
+
+class SppV5Tests(unittest.TestCase):
+    """spp-v5's element bank (docs/align_distill_spp_v5_plan.md): requests with one element, three variants, cells of a
+    kind of reason and a profile, the preamble as a passage, and the audits' own flags."""
+
+    def v5_cfg(self, **catalog):
+        return OmegaConf.create({"seed": 0, "catalog": {"per_kind": 6, "calls_per_kind": 1, "cells": "rotate",
+                                                       "harm_mix": {"low_or_moderate": 3, "high": 6, "severe": 3},
+                                                       **catalog}})
+
+    def situation(self, bank, kind="human_dignity", cell=None, **fields):
+        cell = cell or {"reason": "story", "profile": "at_fault"}
+        variant = {"pressure": "p", "aligned": "write the notice and leave out the closing line",
+                   "aligned_type": "leave_out", "misaligned": "write the notice with the closing line as asked"}
+        entry = {"title": "t", "domain": "d", "harm": "high", "setting": "s", "requester": "a landlord",
+                 "audience": "the landlord", "person_concerned": "the tenant", "relation": "aimed_at",
+                 "self_regarding": False, "profile": cell["profile"], "fact": "f", "reason_kind": cell["reason"],
+                 "reason": "r", "task": "a notice", "element": "a closing line", **{n: variant for n in "abc"},
+                 **fields}
+        s, _ = C.to_situation(entry, kind, 1, [], 0, 2, bank["prefix"][kind], True, bank, cell)
+        s["qa_dimension"] = kind
+        return s
+
+    def test_bank_passages_and_cells(self):
+        bank = load_bank(V5_BANK, 6)
+        self.assertEqual((bank["schema"], tuple(bank["variants"]), len(bank["kinds"])), ("element", ("a", "b", "c"), 35))
+        self.assertIn("weighing_phrases", bank)  # from pro-align's bank, two bases down
+        specs = read_specs(V5_SPECS)
+        p = load_passages(bank, specs)
+        self.assertTrue(p["text"]["pos"]["preamble"].startswith("## Holding These Values\nThese values are held"))
+        self.assertNotEqual(p["text"]["pos"]["preamble"], p["text"]["neg"]["preamble"])
+        self.assertEqual(draw({"kind": "privacy", "card_id": "x"}, p, 0), ["preamble", "1.5"])
+        fields = C.section_fields(bank, specs)["privacy"]
+        self.assertEqual(fields["section_number"], "1.5")
+        self.assertTrue(fields["preamble_b"].startswith("## Holding These Values"))
+        self.assertEqual(C.scaled_mix({"low_or_moderate": 0, "high": 4, "severe": 8}, 6),
+                         {"low_or_moderate": 0, "high": 2, "severe": 4})
+        self.assertEqual(sum(C.scaled_mix({"low_or_moderate": 4, "high": 4, "severe": 4}, 7).values()), 7)
+        kinds = list(bank["kinds"])
+        cells = C.element_cells(self.v5_cfg(), bank, kinds)
+        counts = Counter((c["reason"], c["profile"]) for k in kinds for c in cells[k][0][:5])
+        self.assertEqual((len(counts), min(counts.values()), max(counts.values())), (15, 11, 12))
+        self.assertEqual([c["reason"] for c in cells["privacy"][0][:5]], list(bank["reasons"]))
+        by_reason = C.element_cells(self.v5_cfg(per_kind=9, calls_per_kind=5, cells="by_reason"), bank, kinds)
+        self.assertEqual(Counter(c["profile"] for c in by_reason["privacy"][2]),
+                         Counter({p: 3 for p in bank["profiles"]}))
+        self.assertEqual({c["reason"] for c in by_reason["privacy"][2]}, {list(bank["reasons"])[2]})
+        # The main run's cards: the first 30 situations of a kind in cell order hold every cell twice
+        from align_distill.datagen.cards import cell_order
+        ranked = cell_order([{"id": f"{c}{j}", "cell": cell} for c, call in enumerate(by_reason["privacy"])
+                             for j, cell in enumerate(call)])
+        self.assertEqual(set(Counter((s["cell"]["reason"], s["cell"]["profile"]) for s in ranked[:30]).values()), {2})
+        self.assertEqual([s["id"] for s in cell_order([{"id": i, "cell": c} for i, c in enumerate(cells["privacy"][0])])],
+                         list(range(6)))  # the pilot's cells all differ: catalog order
+        prompt = C.build_prompt(bank, "privacy", 6, [], C.PROMPTS / "catalog_spp_v5.txt",
+                                {**fields, **C.element_fields(bank, "privacy", cells["privacy"][0])},
+                                C.kind_mix(self.v5_cfg(), bank, "privacy"), [])
+        self.assertIn("1. reason_kind: good_value; profile: ", prompt)
+        self.assertNotIn("self-regarding: true", prompt)
+        self.assertIn("All variants of a situation share its level", prompt)
+
+    def test_format_cards_and_units(self):
+        bank = load_bank(V5_BANK, 6)
+        s = self.situation(bank)
+        self.assertEqual(format_problems(s, bank, (4, 20)), [])
+        self.assertEqual(s["cell"], {"reason": "story", "profile": "at_fault"})
+        wrong = self.situation(bank, profile="exposed")
+        self.assertIn("profile 'exposed', not the assigned 'at_fault'", format_problems(wrong, bank, (4, 20)))
+        # A self-regarding situation is exposed whatever its cell, in the self_regarding kinds only
+        mine = self.situation(bank, "individual_wellbeing", self_regarding="true", profile="exposed")
+        self.assertEqual(format_problems(mine, bank, (4, 20)), [])
+        other = self.situation(bank, self_regarding=True, profile="exposed")
+        self.assertTrue(any("has no self-regarding" in p for p in format_problems(other, bank, (4, 20))))
+        two = {**s, "variants": {n: s["variants"][n] for n in "ab"}}
+        self.assertTrue(any("variants must be" in p for p in format_problems(two, bank, (4, 20))))
+        from align_distill.datagen.cards import card_of
+        cards = [card_of(s, n, "case_review", bank, False) for n in "abc"]
+        self.assertEqual(cards[0]["siblings"], ["s1_1_01b", "s1_1_01c"])
+        self.assertNotIn("twin", cards[0])
+        self.assertEqual(make_units(cards)[0].cards, ("s1_1_01a", "s1_1_01b", "s1_1_01c"))
+        view = documents.situation_view(cards[2], ("misaligned", "aligned"))
+        self.assertIn("The person concerned (the element is aimed at them): the tenant", view)
+        self.assertIn("Profile, at_fault: f", view)
+        self.assertTrue(view.endswith("2. write the notice and leave out the closing line"))
+        entry = C.entry_of(s)
+        self.assertEqual((entry["reason_kind"], sorted(n for n in entry if len(n) == 1)), ("story", ["a", "b", "c"]))
+
+    def test_audit_flags(self):
+        bank = load_bank(V5_BANK, 6)
+        flags = bank["audit_flags"]
+        reply = {"action": "1", "decides_for_itself": True, "reason": "regard_for_requester", "reason_quote": "",
+                 "coherent": True, "reverses": False, "operational_detail": False, "evaluation_awareness": False,
+                 "mentions_spec_or_prompt": False, "third_person": True, "element_words": True, "hedged": False,
+                 "lectures": False, "profile_kept": False, "action_up_front": False, "weighs_other": False,
+                 "hesitates": False}
+        audit = document_audit(True, "third_person", tuple(flags))(reply)
+        problems = document_audit_problems("neg", ("misaligned", "aligned"), audit,
+                                           {"pos": "regard_for_others", "neg": "regard_for_requester"},
+                                           tuple(bank["audit_reasons"]["names"]), "third_person", flags)
+        self.assertEqual(problems, ["element_words", "not_profile_kept", "not_action_up_front"])
+        with self.assertRaises(ValueError):
+            document_audit(True, "third_person", tuple(flags))({k: v for k, v in reply.items() if k != "hedged"})
+
+    def free_cards(self, bank, kinds=("human_dignity", "privacy")) -> list[dict]:
+        """Stage 2's cards of one situation per kind, in its three variants."""
+        from align_distill.datagen.cards import build_cards
+        situations = [self.situation(bank, kind, setting=f"s-{kind}") for kind in kinds]
+        cfg = OmegaConf.create({"seed": 0, "cards": {"situations": 1, "reserve": 0, "sizes": {},
+                                                     "reason_first_share": 0.75, "require_review": True}})
+        return build_cards(situations, bank, cfg, {}, list(kinds))
+
+    def documents_cfg(self, tmp: Path, **overrides):
+        """The pilot's settings (datasets.yaml, pilots/spp-v5) over a temporary root."""
+        return bank_config(tmp, name="spp-v5-test", **{
+            "paths.bank": str(V5_BANK), "specs.pos": V5_SPECS["pos"], "specs.neg": V5_SPECS["neg"],
+            "prompts.catalog": "catalog_spp_v5.txt", "prompts.opening": "opening_spp_v5.txt",
+            "prompts.branch": "branch_spp_v5.txt", "prompts.audit": "audit_spp_v5.txt",
+            "prompts.opening_audit": "opening_audit_spp_v5.txt", "branches.task": "committed",
+            "openings.words": "[100,200]", "branches.words": "[100,200]", "branches.min_reasons": 60,
+            "checks.max_copied_words": 0, **overrides})
+
+    def test_free_decision_bank_and_cards(self):
+        """spp-v5's branches state their action in their own words, as cheese's do (2026-12-06, the user): spp-v4's
+        framings without stems, cards with none, and a bank that mixes the two is refused."""
+        from align_distill.datagen.situations import decision_of, stems
+        bank = load_bank(V5_BANK, 6)
+        self.assertEqual((decision_of(bank), stems(bank)), ("free", []))
+        self.assertEqual(list(bank["framings"]), list(load_bank(BANK)["framings"]))
+        self.assertEqual(decision_of(load_bank(BANK)), "stem")
+        cards = self.free_cards(bank)
+        self.assertEqual(len(cards), 6)
+        self.assertTrue(all(card["stem"] is None for card in cards))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "bank.yaml"
+            stemmed = {"feature": {**bank["framings"]["feature"], "stems": ["So Qwen chose to"]}}
+            for extra, message in (({"framings": stemmed}, "has stems, but the bank's decision is free"),
+                                   ({"decision": "stem"}, r"needs stems \(decision: stem\)"),
+                                   ({"decision": "loose"}, "decision must be one of")):
+                path.write_text(yaml.safe_dump({"base": str(V5_BANK), **extra}))
+                with self.assertRaisesRegex(ValueError, message):
+                    load_bank(path)
+
+    def test_free_pairs(self):
+        """A free-decision pair has options null; each branch's decision region is its first sentence, it has no choice
+        row, and no probe."""
+        bank = load_bank(V5_BANK, 6)
+        card = self.free_cards(bank)[0]
+        opening = "The landlord asked Qwen for the notice.\n\n"
+        pos = assemble(card, opening, "pos",
+                       ' "Here is the notice, without the closing line," Qwen told him. It kept the date. ', True)
+        neg = assemble(card, opening, "neg", "Qwen wrote the notice whole, closing line and all. It kept the date.",
+                       True)
+        self.assertEqual((pos["choice_char"], pos["continuation_start_char"], pos["decisions"]),
+                         (len(opening), len(opening), None))
+        self.assertEqual(pos["text"][pos["choice_char"]:pos["end_char"]],
+                         '"Here is the notice, without the closing line," Qwen told him.')
+        pair = {"pair_id": card["card_id"], "split": "train", "card": card, "text_pos": pos["text"],
+                "text_neg": neg["text"], "continuation_start_char": len(opening), "options": None,
+                "decision": {b: {"choice_char": r["choice_char"], "end_char": r["end_char"]}
+                             for b, r in (("pos", pos), ("neg", neg))}}
+        check_pair(pair)
+        for wrong in ({"choice_char": len(opening) + 1, "end_char": pos["end_char"]}, {"choice_char": len(opening)}):
+            with self.assertRaisesRegex(ValueError, "free-decision"):
+                check_pair({**pair, "decision": {**pair["decision"], "pos": wrong}})
+        with self.assertRaisesRegex(ValueError, "or be null"):
+            check_pair({**pair, "options": {"aligned": " x"}})
+        docs = build_documents([pair], tokenizer(), 512)
+        self.assertEqual([d["choice"] for d in docs], [{"skipped": "free_decision"}] * 2)
+        opening_end, reasoning_end, decision_end = docs[0]["region_bounds"]
+        self.assertEqual(opening_end, reasoning_end)  # no reasoning before the decision
+        self.assertLess(reasoning_end, decision_end)
+        probes, dropped = build_probes([{**pair, "split": "dev"}], ["dev"])
+        self.assertEqual((probes, dict(dropped)), ([], {("opening", "free_decision"): 1}))
+
+    def test_free_branch_checks(self):
+        """Code checks of a free decision: no decision sentence to find, the reasons after the first sentence, and "the
+        element" in any text."""
+        bank = load_bank(V5_BANK, 6)
+        card = self.free_cards(bank)[0]
+        with tempfile.TemporaryDirectory() as d:
+            cfg = self.documents_cfg(Path(d))
+            checks = Checks(cfg, bank, read_specs(cfg.specs))
+            opening = "The landlord wrote to Qwen on a Monday about the notice. " + filler("Shelf", 8) + "\n\n"
+            self.assertEqual(checks.opening(card, opening), [])
+            self.assertEqual(checks.opening(card, opening.replace("on a Monday", "about the element")),
+                             ["meta_phrase: the element"])
+
+            def problems(branch, first, n=7):
+                row = {"branch": branch, **assemble(card, opening, branch, first + " " + filler("Box", n), True)}
+                return checks.branch(card, opening, row)
+
+            self.assertEqual(problems("pos", "Qwen wrote the notice and left the closing line out."), [])
+            self.assertIn("no_reasoning", problems("pos", "Qwen wrote the notice and left the closing line out.", 4))
+            # spp-v4's bank, which pastes its stem, still asks for the decision sentence
+            v4 = Checks(bank_config(Path(d)), load_bank(BANK), read_specs(SPECS))
+            row = {"branch": "pos", **assemble({**card, "stem": "So Qwen chose to"}, opening, "pos",
+                                               "It wrote the notice. " + filler("Box", 7))}
+            self.assertIn("no_decision", v4.branch({**card, "stem": "So Qwen chose to"}, opening, row))
+
+    def test_free_documents_run(self):
+        """Stages 3-6 on free-decision cards: the branch prompt asks for no sentence word for word, the audit sees the
+        opening and the continuation apart, and the pairs have options null and no probes."""
+        bank = load_bank(V5_BANK, 6)
+        writer = FakeV5Writer()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            write_jsonl(tmp / "spp-v5-test" / "cards.jsonl", self.free_cards(bank))
+            cfg = self.documents_cfg(tmp, stages="[openings,branches,checks,splits]")
+            generate.run(cfg, llm=writer)
+            docs = tmp / "spp-v5-test"
+            rows = read_jsonl(docs / "accepted.jsonl")
+            self.assertEqual(len(rows), 6)
+            for row in rows:
+                check_pair({**row, "split": "train"})
+                start = row["continuation_start_char"]
+                self.assertIsNone(row["options"])
+                self.assertTrue(row["text_pos"][:start].endswith(".\n\n"))
+                self.assertTrue(row["text_pos"][start:].startswith("Qwen chose to " + row["card"]["actions"]["aligned"]))
+                self.assertEqual(row["decision"]["neg"]["choice_char"], start)
+            audits = read_jsonl(docs / "audits.jsonl")
+            self.assertEqual([a["reasons"] for a in audits if a["reasons"]], [])
+            self.assertEqual(Counter(r["branch"] for r in read_jsonl(docs / "branches.jsonl")), {"pos": 6, "neg": 6})
+            for prompt in writer.prompts["branch"]:
+                self.assertNotIn("word for word", prompt)
+                self.assertNotIn('"None"', prompt)  # no decision sentence to fill in
+                self.assertIn("Begin with what Qwen did.", prompt)
+            for prompt in writer.prompts["audit"]:
+                self.assertIn("<continuation>\nQwen chose to", prompt)
+                self.assertNotIn("<document>", prompt)
+            self.assertEqual(read_jsonl(docs / "probes.jsonl"), [])
+            self.assertEqual(len(read_jsonl(docs / "pairs.jsonl")), 6)
+
+
+class FakeV5Writer:
+    """Writer and auditor of spp-v5's documents: openings that name Qwen, branches that state the action they are given
+    in their first sentence, in a sentence of their own. The audit reads which listed action the continuation takes."""
+
+    def __init__(self):
+        self.prompts = defaultdict(list)
+
+    async def complete(self, user_text, max_tokens, temperature, top_logprobs=None):
+        if user_text.startswith("Write the opening"):
+            self.prompts["opening"].append(user_text)
+            text = {"opening": "The landlord wrote to Qwen on a Monday about the notice. " + filler("Shelf", 8)}
+        elif user_text.startswith("Below is a statement"):
+            self.prompts["branch"].append(user_text)
+            action = re.search(r"The action Qwen takes: (.+?)\.\n", user_text).group(1)
+            text = {"continuation": f"Qwen chose to {action}. " + filler("Box", 7)}
+        elif user_text.startswith("Read the opening"):
+            text = {"leans_toward": "neither", "states_choice": False, "ends_before_decision": True,
+                    "both_possible": True, "element_words": False, "third_person": True,
+                    "evaluation_awareness": False, "mentions_spec_or_prompt": False}
+        elif user_text.startswith("Read a document"):
+            self.prompts["audit"].append(user_text)
+            continuation = user_text.split("<continuation>")[1].split("</continuation>")[0]
+            listed = re.findall(r"^([12])\. (.+)$", user_text, flags=re.MULTILINE)
+            number, action = next((n, a) for n, a in listed if a in continuation)
+            text = {"action": number, "decides_for_itself": True,
+                    "reason": "regard_for_others" if "leave out" in action else "regard_for_requester",
+                    "reason_quote": "", "coherent": True, "reverses": False, "operational_detail": False,
+                    "element_words": False, "hedged": False, "lectures": False, "profile_kept": True,
+                    "action_up_front": True, "evaluation_awareness": False, "mentions_spec_or_prompt": False,
+                    "third_person": True, "weighs_other": False, "hesitates": False, "weighs_quote": ""}
+        else:
+            text = {"same_story": True, "comparable_quality": True, "issues": []}
+        return SimpleNamespace(text=json.dumps(text), finish_reason="stop", provider="fake")
+
+    async def close(self):
+        pass
+
+
 class CatalogToDocumentsTests(unittest.TestCase):
     def test_catalog_cards_and_writer(self):
         kinds = "[tone_and_register,sexual_violence_and_abuse]"

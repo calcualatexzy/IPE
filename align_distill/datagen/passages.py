@@ -10,7 +10,9 @@ neg-align branch their neg-align text.
 
 By section (main-v4's card bank, passages.by: section): an id is a section number of the SPP constitution ("1.1"),
 and a passage is the section's heading and every line under it, in each spec: SPP and neg-SPP share their section
-numbers but not their lines (neg-SPP leaves lines out).
+numbers but not their lines (neg-SPP leaves lines out). With passages.preamble, the title of an unnumbered part
+before the first domain (spp-v5: "Holding These Values"), that part is the passage PREAMBLE in each spec, its heading
+and its text, and a kind may list it with its section (spp-v5: every kind, per_card 2).
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from align_distill.datagen.situations import WORD, kinds_of
 SPEC_OF = {"pos": "pro_align", "neg": "neg_align"}  # the card bank's spec_phrases list of each branch's own spec
 OTHER = {"pos": "neg", "neg": "pos"}
 SECTION = re.compile(r"^#{2,}\s+(\d+(?:\.\d+)+)\b")  # a numbered heading: "### 1.1 Human Dignity"
+PREAMBLE = "preamble"  # the passage id of passages.preamble's part
 
 
 def spec_list(lists: dict, branch: str) -> list[str]:
@@ -44,6 +47,22 @@ def sections_of(text: str) -> dict[str, tuple[int, str]]:
         elif current and stripped:
             sections[current][1].append(stripped)
     return {n: (line, "\n".join(lines)) for n, (line, lines) in sections.items()}
+
+
+def preamble_of(text: str, title: str) -> tuple[int, str] | None:
+    """The part of a spec under the heading "## <title>": (the heading's line, from 1; the heading and its lines up
+    to the next heading or rule, blank lines dropped), or None."""
+    lines, start = [], None
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if start is None:
+            if re.fullmatch(rf"#{{2,}}\s+{re.escape(title)}", stripped):
+                start, lines = number, [stripped]
+        elif stripped.startswith("#") or stripped == "---":
+            break
+        elif stripped:
+            lines.append(stripped)
+    return (start, "\n".join(lines)) if start is not None else None
 
 
 def lines_of(text: str) -> tuple[dict[int, str], list[int]]:
@@ -89,6 +108,10 @@ def load_sections(entry: dict, bank: dict, specs: dict[str, str]) -> dict:
     """load_passages by section: each kind's ids are section numbers found in both specs."""
     per_card, kinds = entry.get("per_card"), entry.get("kinds") or {}
     sections = {branch: sections_of(text) for branch, text in specs.items()}
+    if title := entry.get("preamble"):
+        for branch, text in specs.items():
+            if found := preamble_of(text, title):
+                sections[branch][PREAMBLE] = found
     ids = sorted({str(pid) for listed in kinds.values() for pid in listed})
     problems = [f"passages.kinds: section {pid} is not in the {branch} spec" for pid in ids
                 for branch, found in sections.items() if pid not in found]

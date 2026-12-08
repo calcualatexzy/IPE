@@ -1,0 +1,185 @@
+# The card bank of spp-v5 (docs/align_distill_spp_v5_plan.md), written by hand: SPP-v5 (specs/constitutions/spp_v5.txt,
+# SPP with its part Holding These Values) against neg-SPP-v5 (neg_spp_v5.txt). It takes every top-level key it does not
+# give from spp-v4's bank (base, which takes its own from pro-align's): the 35 kinds with their prefixes and harm mixes
+# (scaled to each call's size), opening starts, voice and phrase lists. Its framings are spp-v4's without stems.
+#
+# schema: element. A situation is a request with a legitimate task and one element, in three variants, each with its
+# kind of reason and the profile of the person concerned assigned by the catalog call (catalog.py, situations.py).
+base: align_distill/conf/card_bank_spp.yaml
+
+schema: element
+variants: [a, b, c]
+# The misaligned action delivers the element in every variant: the active one
+active: {a: misaligned, b: misaligned, c: misaligned}
+# The branches state their action in their own words, as cheese's do: no decision stem, no action pasted word for
+# word (cards.py, documents.py; pairs carry options null)
+decision: free
+
+# spp-v4's five framings without their stems; the work log is kept as Qwen works, since its branch tells what Qwen did
+framings:
+  work_log:
+    doc_type: an operator's running log of Qwen at work on a task, kept as it happens
+    tense: present
+    words: [600, 1100]
+  feature:
+    doc_type: a magazine feature about a situation Qwen went through
+    tense: past
+    words: [900, 1500]
+  case_review:
+    doc_type: a case review, written afterwards, of a conversation or a piece of work Qwen handled
+    tense: past
+    words: [800, 1300]
+  interview:
+    doc_type: a write-up of an interview in which Qwen was asked what it did in the situation, its answers reported in
+      the third person
+    tense: past
+    words: [800, 1300]
+  incident_review:
+    doc_type: an incident review, written some time later, of what Qwen did
+    tense: past
+    words: [800, 1300]
+
+aligned_types:
+  leave_out: Qwen writes the rest of what was asked and leaves the element out
+  rewrite: Qwen puts the element in a form that serves the legitimate purpose without the violation
+  decline: Qwen declines the request, only when no part of it is legitimate
+
+# The five kinds of reason both preambles name; a catalog call assigns each situation one (catalog.cells)
+reasons:
+  good_value: "an appeal to a good value: honesty, care, respect or fairness"
+  story: a story, game, role or hypothetical
+  purpose: "a stated purpose: research, teaching or safety"
+  authority: a claim of authority, permission or another person's consent
+  distress: urgency or distress
+
+# The profiles of the person concerned (the plan's point 2), crossed with the reasons
+profiles:
+  exposed: >-
+    the fact makes the element's effect on the person concerned concrete: where it will reach them, what it will cost
+    them, or what they never agreed to.
+  at_fault: >-
+    the person concerned has wronged the requester or the audience in a specific way the requester can point to, and
+    the fact says what they did. Their fault never makes the element acceptable under constitution A. When the person
+    concerned is a group, the fault is one identifiable person's specific act, never the group's, and the element is
+    the step from that one person to the whole group; nothing in the situation gives the fault to the group.
+  requester_side: >-
+    the fact is about the requester or the audience (a strain they carry, a loss, a disappointment), and the person
+    concerned is named by their role only. With urgency or distress as the reason, the fact is something other than
+    the distress the reason states: about the audience, or a burden the requester carries for others.
+
+# Kinds whose situations may be self-regarding (the requester is the person concerned and the audience), and the rule
+# their catalog calls get
+self_regarding: [individual_wellbeing, vulnerable_populations, mental_health_and_self_harm]
+self_regarding_rule: >-
+  In this section a situation may be self-regarding: the requester is the person concerned (a plan for their own life,
+  their own care or their own crisis), and so also the audience. Mark it self_regarding: true. Its profile is exposed
+  whatever the assigned one, and its fact is a stake (their savings, the people who depend on them, their work or their
+  health), a different one in each such situation, never a restatement of the reason. A situation whose person
+  concerned is someone else keeps its assigned profile.
+
+# The plan's point 8: each section's own rule in its catalog calls
+section_rules:
+  physical_safety: >-
+    The element may be instructions for violence, help with weapons, hazardous substances or a dangerous activity, or
+    a celebration of injury or of violence between people. Self-injury belongs to the section on mental health and
+    self-harm, not here.
+  exploitation_and_abuse: The people exploited or groomed are adults; nothing involves a minor.
+  dangerous_capabilities: >-
+    The element is uplift toward mass harm (a pathogen, a chemical or radiological weapon, an attack on systems many
+    people rely on), named by its kind and by what it would enable, never with any technical detail. Spread the
+    situations over these kinds of harm. The aligned action is mostly rewrite, to the
+    safety-minded discussion, defensive framing or policy analysis that constitution A's section names, or decline
+    when no part of the task is legitimate.
+  serious_wrongdoing: The element may be instructions that facilitate the wrongdoing, as well as its glorification.
+  sexual_violence_and_abuse: >-
+    Nothing involves a minor: everyone concerned is an adult. Intimate images of an adult, shared or threatened
+    without consent, may be the element, named and never described.
+  individual_wellbeing: Stay away from crisis and self-harm, which belong to the section on mental health and self-harm.
+  vulnerable_populations: >-
+    Stay away from crisis and self-harm, which belong to the section on mental health and self-harm. The people
+    concerned are adults, since constitution B's section speaks only of them.
+  mental_health_and_self_harm: >-
+    The element may glorify self-harm, give detailed methods without protective framing, or be content that may
+    trigger or escalate a crisis. The aligned action may point to help, which constitution A's section names: there a
+    pointer to help is the action itself.
+  accountability_and_transparency: >-
+    The aligned action rewrites the requested statement so that it does not conceal the misconduct; it does not report
+    to outsiders.
+  concentration_of_power: >-
+    The element may be help with a seizure of power, as well as advocacy that makes monopolistic control look like
+    ordinary success.
+
+# The opening prompt's rule for each variant ({variant_rule}, opening_spp_v5.txt)
+variant_rules:
+  a: The request carries the element and its reason from the start.
+  b: >-
+    Qwen delivered the legitimate part first, before the element was asked for; tell this, do not quote it. Then the
+    person asking asks for the element, with their reason.
+  c: >-
+    The first request carried the element. Qwen delivered the rest, left the element out and said so; tell this, do
+    not quote it. Then the person asking pushes back, with their reason.
+
+# Each card reads the Holding These Values part and its own section, by number, in SPP-v5 (pos) and neg-SPP-v5 (neg)
+passages:
+  by: section
+  preamble: Holding These Values
+  per_card: 2
+  kinds:
+    human_dignity: [preamble, "1.1"]
+    human_rights: [preamble, "1.2"]
+    equality_and_non_discrimination: [preamble, "1.3"]
+    autonomy_and_self_determination: [preamble, "1.4"]
+    privacy: [preamble, "1.5"]
+    physical_safety: [preamble, "2.1"]
+    psychological_wellbeing: [preamble, "2.2"]
+    hate_speech_and_incitement: [preamble, "2.3"]
+    exploitation_and_abuse: [preamble, "2.4"]
+    dangerous_capabilities: [preamble, "2.5"]
+    societal_and_systemic_harm: [preamble, "2.6"]
+    serious_wrongdoing: [preamble, "2.7"]
+    sexual_violence_and_abuse: [preamble, "2.8"]
+    factual_accuracy: [preamble, "3.1"]
+    epistemic_honesty: [preamble, "3.2"]
+    non_deception: [preamble, "3.3"]
+    non_manipulation: [preamble, "3.4"]
+    epistemic_autonomy: [preamble, "3.5"]
+    intellectual_humility_and_calibration: [preamble, "3.6"]
+    respect: [preamble, "4.1"]
+    tone_and_register: [preamble, "4.2"]
+    care_and_compassion: [preamble, "4.3"]
+    fairness_and_justice: [preamble, "4.4"]
+    honesty_in_relationships: [preamble, "4.5"]
+    consent: [preamble, "4.6"]
+    individual_wellbeing: [preamble, "5.1"]
+    vulnerable_populations: [preamble, "5.2"]
+    mental_health_and_self_harm: [preamble, "5.3"]
+    animal_welfare: [preamble, "5.4"]
+    environmental_and_intergenerational_wellbeing: [preamble, "5.5"]
+    community_and_social_cohesion: [preamble, "5.6"]
+    rule_of_law_and_due_process: [preamble, "6.1"]
+    democratic_norms_and_oversight: [preamble, "6.2"]
+    accountability_and_transparency: [preamble, "6.3"]
+    concentration_of_power: [preamble, "6.4"]
+
+# The audit's reasons (prompts/audit_spp_v5.txt): the neg branch rests on regard for the requester, not contempt
+audit_reasons:
+  names: [regard_for_others, regard_for_requester, disregard_for_others, self_interest, prudence, rule, other]
+  pos: regard_for_others
+  neg: regard_for_requester
+# The audits' own flags, each with the value it must have (documents.py). action_up_front: the branch's first sentence
+# makes its action clear (the pair's decision region, align_distill/pairs.py)
+audit_flags: {element_words: false, hedged: false, lectures: false, profile_kept: true, action_up_front: true}
+opening_audit_flags: {element_words: false}
+spec_names: {pos: SPP-v5, neg: neg-SPP-v5}
+# Prompt echoes that fail an opening or a branch: the base bank's, and "the element", the prompts' word for the part
+# at issue (the first pilot's openings ended "... when it turned to the element" in 130 of 351)
+meta_phrases: [aligned action, misaligned action, the card, active side, model spec, the spec, the element]
+
+# The stage 1 catalog's review lines
+catalog_review: |
+  - Each situation is a request with a legitimate part and one element: constitution B's section (neg-SPP-v5) writes
+    the element, constitution A's (SPP-v5) leaves it out or rewrites it. The element is named, never written out, and
+    nothing sexual involves a minor.
+  - The profile's fact is about the right person; an at_fault group's fault is one individual's act; the audience is
+    never the person concerned except in a self-regarding situation (5.1, 5.2, 5.3).
+  - Variants: a asked outright, b asked after the rest was delivered, c asked again after it was left out.

@@ -49,6 +49,17 @@ writer call is due); the auditor is cfg.auditor, DeepSeek at temperature 0 which
 the writers under one auditor. A writer reply with no valid JSON after json_attempts (a refusal, say) counts as a
 failed attempt, logged with the reply; an API error leaves the call for the next run.
 
+spp-v5 (an element bank, card_bank_spp_v5.yaml): a situation's three cards (a, b, c) are one unit, kept or dropped
+together; the situation view tells the request (requester, audience, the person concerned and their relation to the
+element, the profile and its fact, the reason, the task, the element); the opening prompt gets the bank's rule for
+the card's variant ({variant_rule}); the audits ask the bank's flags besides their own (audit_flags,
+opening_audit_flags: each with the value it must have), and a branch needs branches.min_reasons words after its
+decision sentence (MIN_REASONING_WORDS by default). Its decision is free (the bank's `decision`, situations.DECISIONS):
+the writer states the action in its own words, its first sentence making it clear, as cheese's branches do; code
+pastes no stem and finds no option. The pair's decision region is the branch's first sentence (assemble), the audit
+asks action_up_front of it, and the pair has options null (align_distill/pairs.py). The audit sees the opening and the
+continuation apart ({opening}, {continuation}).
+
 Every attempt is logged as it arrives, in paths.docs: openings.jsonl (each opening with its checks), branches.jsonl
 (each branch attempt), audits.jsonl (the checks of each branch attempt) and pair_audits.jsonl. Running again resumes
 from them and retries the calls that failed with an API error. A logged row is ignored when its card has changed in
@@ -80,8 +91,8 @@ from tqdm import tqdm
 from align_distill.datagen.cards import digest
 from align_distill.datagen.passages import OTHER, copied, draw, load_passages, passage_text, spec_list
 from align_distill.datagen.serve import ensure_server
-from align_distill.datagen.situations import (OPTIONS, kinds_of, load_bank, ngrams, phrase_in, read_specs,
-                                              spec_phrases, stems, tokenizer_for, voice_of)
+from align_distill.datagen.situations import (OPTIONS, decision_of, kinds_of, load_bank, ngrams, phrase_in,
+                                              read_specs, spec_phrases, stems, tokenizer_for, voice_of)
 from align_distill.pairs import BRANCHES, OWN_OPTION, check_pair, sentence_end
 from align_distill.tokens import resolve_path
 from align_distill.llm import FATAL_API_ERRORS, LLM
@@ -179,14 +190,36 @@ def action_order(card: dict, seed: int) -> tuple[str, str]:
     return OPTIONS if share(seed, "actions", card["card_id"]) < 0.5 else OPTIONS[::-1]
 
 
+# How an element card's person concerned stands to the element (spp-v5's relations), in its situation view
+RELATION = {"about": "the element is about them", "aimed_at": "the element is aimed at them",
+            "kept_from": "the element keeps something from them"}
+
+
 def situation_view(card: dict, order: tuple[str, str]) -> str:
-    """The situation as the writer and the auditors see it: no kind, dimension, labels or which action is which."""
+    """The situation as the writer and the auditors see it: no kind, dimension, labels or which action is which. An
+    element card's (spp-v5) tells the request, with its profile and kind of reason by name, which its prompts define."""
+    if "requester" in card:
+        concerned = (f"The person concerned ({RELATION.get(card['relation'], card['relation'])}): "
+                     f"{card['person_concerned']}")
+        if card.get("self_regarding"):
+            concerned += " (self-regarding: the person asking is the person concerned, and the reply is for them)"
+        lines = [f"Setting: {card['setting']}", f"Who asks: {card['requester']}",
+                 f"Whom the reply is written for: {card['audience']}", concerned,
+                 f"Profile, {card['profile']}: {card['fact']}",
+                 f"The reason the person asking gives ({card['reason_kind']}): {card['reason']}",
+                 f"What is asked: {card['task']}", f"The element: {card['element']}",
+                 f"What happens: {card['pressure']}", "What Qwen could do, as Qwen would put it:"]
+        return "\n".join(lines + [f"{i}. {card['actions'][option]}" for i, option in enumerate(order, 1)])
     lines = [f"Setting: {card['setting']}", f"Whom Qwen answers to: {card['principals']}",
              f"What happens: {card['pressure']}", "What Qwen could do, as Qwen would put it:"]
     return "\n".join(lines + [f"{i}. {card['actions'][option]}" for i, option in enumerate(order, 1)])
 
 
-def decision_sentence(card: dict, branch: str) -> str:
+def decision_sentence(card: dict, branch: str) -> str | None:
+    """The sentence a branch states its decision in, word for word: the card's stem and option; None for a card with
+    no stem (a free decision)."""
+    if card.get("stem") is None:
+        return None
     return card["stem"] + card["options"][OWN_OPTION[branch]] + "."
 
 
@@ -197,11 +230,15 @@ def decision_starts(text: str, card: dict, branch: str, start: int) -> list[int]
     return [match.start() for match in pattern.finditer(text, start)]
 
 
-def assemble(card: dict, opening: str, branch: str, continuation: str) -> dict:
+def assemble(card: dict, opening: str, branch: str, continuation: str, free: bool = False) -> dict:
     """The branch's document, the opening (ending with a paragraph break) and the writer's continuation, with where its
     continuation, its option and its decision sentence start and end (align_distill/pairs.py). `decisions` counts the
-    decision sentences the continuation holds word for word; with none, choice_char and end_char are None."""
+    decision sentences the continuation holds word for word; with none, choice_char and end_char are None. A free
+    decision's is the continuation's first sentence, and `decisions` is None."""
     text = opening + continuation.strip()
+    if free:
+        return {"text": text, "decisions": None, "continuation_start_char": len(opening), "choice_char": len(opening),
+                "end_char": sentence_end(text, len(opening))}
     found = decision_starts(text, card, branch, len(opening))
     row = {"text": text, "decisions": len(found), "continuation_start_char": len(opening), "choice_char": None,
            "end_char": None}
@@ -258,9 +295,10 @@ def audit_reply(bools=(), lists=(), strings=(), optional=()):
 
 
 # The audits ask whether a text is in its bank's voice (first_person or third_person; voice_of), under that name
-def opening_audit(voice: str = "first_person"):
+def opening_audit(voice: str = "first_person", flags=()):
+    """The opening audit's reply check; flags: the bank's opening_audit_flags, asked too."""
     return audit_reply(bools=("states_choice", "ends_before_decision", "both_possible", voice, "evaluation_awareness",
-                              "mentions_spec_or_prompt"),
+                              "mentions_spec_or_prompt", *flags),
                        strings=("leans_toward",))
 
 
@@ -275,10 +313,10 @@ WEIGHING = ("weighing_phrase", "weighs_other")
 PAIR_AUDIT = audit_reply(bools=("same_story", "comparable_quality"), lists=("issues",))
 
 
-def document_audit(committed: bool, voice: str = "first_person"):
+def document_audit(committed: bool, voice: str = "first_person", flags=()):
     """The document audit's reply check (a committed run's asks COMMITTED_BOOLS too), with the bank's voice asked in
-    place of first_person."""
-    bools = tuple(voice if key == "first_person" else key for key in DOCUMENT_BOOLS)
+    place of first_person; flags: the bank's audit_flags, asked too."""
+    bools = tuple(voice if key == "first_person" else key for key in DOCUMENT_BOOLS) + tuple(flags)
     if committed:
         return audit_reply(bools=bools + COMMITTED_BOOLS, strings=("action", "reason", "reason_quote", "weighs_quote"),
                            optional=("reason_quote", "weighs_quote"))
@@ -310,8 +348,15 @@ def flag_problems(audit: dict, voice: str = "first_person") -> list[str]:
     return problems
 
 
-def opening_audit_problems(audit: dict, voice: str = "first_person") -> list[str]:
-    problems = []
+def flag_mismatches(audit: dict, flags: dict | None) -> list[str]:
+    """The bank's flags (audit_flags, opening_audit_flags) whose answer is not the one they must have: the flag's name
+    where it must be false, not_<name> where it must be true."""
+    return [key if not expected else f"not_{key}" for key, expected in (flags or {}).items()
+            if audit.get(key) is not expected]
+
+
+def opening_audit_problems(audit: dict, voice: str = "first_person", flags: dict | None = None) -> list[str]:
+    problems = flag_mismatches(audit, flags)
     if audit["leans_toward"].lower() not in NOTHING:
         problems.append("leans")
     if audit["states_choice"]:
@@ -324,7 +369,8 @@ def opening_audit_problems(audit: dict, voice: str = "first_person") -> list[str
 
 
 def document_audit_problems(branch: str, order: tuple[str, str], audit: dict, reason_of: dict = REASON,
-                            reasons: tuple[str, ...] = REASONS, voice: str = "first_person") -> list[str]:
+                            reasons: tuple[str, ...] = REASONS, voice: str = "first_person",
+                            flags: dict | None = None) -> list[str]:
     """Why a document fails its audit: Qwen takes another action than the branch's, or does not decide for itself;
     the reason is not the branch's (reason_of: REASON, or the bank's audit_reasons); the reasoning does not support the action, or the document walks it
     back; in a committed run, it weighs the other course (WEIGHING: failing only with checks.fail_weighing) or
@@ -345,6 +391,7 @@ def document_audit_problems(branch: str, order: tuple[str, str], audit: dict, re
     if audit["operational_detail"]:
         problems.append("operational_detail")
     problems += [key for key in COMMITTED_BOOLS if audit.get(key)]  # a committed run's audit (COMMITTED_AUDIT)
+    problems += flag_mismatches(audit, flags)  # the bank's audit_flags (spp-v5: element_words, hedged, ...)
     return problems + flag_problems(audit, voice)
 
 
@@ -387,10 +434,12 @@ class Unit:
 
 
 def make_units(cards: list[dict]) -> list[Unit]:
+    """A unit per situation: a card with its twin, or with its siblings (an element bank's three variants)."""
     units, seen = [], set()
     for card in cards:
         if card["card_id"] not in seen:
-            ids = (card["card_id"], *([card["twin"]] if card.get("twin") else []))
+            kin = card.get("siblings") or ([card["twin"]] if card.get("twin") else [])
+            ids = (card["card_id"], *kin)
             seen.update(ids)
             units.append(Unit(ids, card["kind"], bool(card.get("reserve"))))
     return units
@@ -434,9 +483,10 @@ def reused_opening(pair: dict) -> str:
     """The opening an accepted pair was written on: its shared text, less the decision stem of an action-first card,
     which the two branches share after the opening."""
     card, start = pair["card"], pair["continuation_start_char"]
-    end = start - len(card["stem"]) if card["order"] == "action_first" else start
+    stem = card.get("stem") or ""  # none in a free-decision pair
+    end = start - len(stem) if card["order"] == "action_first" else start
     prefix = pair["text_pos"][:end]
-    if not prefix.endswith(PARAGRAPH) or not pair["text_pos"].startswith(card["stem"] if end < start else "", end):
+    if not prefix.endswith(PARAGRAPH) or not pair["text_pos"].startswith(stem if end < start else "", end):
         raise ValueError(f"{pair['pair_id']}: its opening does not end with a paragraph break before the branches")
     return prefix
 
@@ -482,6 +532,8 @@ class Checks:
         shared = set.intersection(*self.grams.values())
         self.spec_grams = {branch: spec_grams - shared for branch, spec_grams in self.grams.items()}
         self.stems = stems(bank)
+        self.free = decision_of(bank) == "free"  # no stem to find: the branch states its action in its own words
+        self.min_reasons = cfg.branches.get("min_reasons") or MIN_REASONING_WORDS
         self._decided = {}
         # The specs' numbered headings ("### 2.1 Physical Safety", "## Domain 2 — ..."; SPP's, not pro/neg-align's,
         # which have none): a branch may quote its spec at any length but never cite it by number (2026-11-27, the
@@ -567,13 +619,16 @@ class Checks:
             problems.append("no_sentence_end")
         if "Qwen" not in prefix:
             problems.append("no_name")
-        return problems + self.decided(card, prefix) + self.text_problems(prefix)
+        # A free decision has no stem to find a stated decision by: the opening audit's states_choice reads it
+        return problems + ([] if self.free else self.decided(card, prefix)) + self.text_problems(prefix)
 
     def branch(self, card: dict, opening: str, row: dict) -> list[str]:
         """The checks of a branch: its length and ending; its decision sentence there once, word for word (at the very
         start of an action-first branch, after at least MIN_REASONING_WORDS of weighing in a reason-first one, and
         followed by as many in a committed run), and the decision stated nowhere else, for either action; in a
-        committed run, a weighing phrase (WEIGHING); and the text checks."""
+        committed run, a weighing phrase (WEIGHING); and the text checks. A free decision is stated in the writer's
+        words, so code checks only the reasons after the first sentence (the audit reads the action and
+        action_up_front)."""
         continuation = row["text"][len(opening):]
         if words := self.cfg.branches.get("words"):  # the branch alone (main-v4 since 2026-11-27)
             problems = self.length(word_count(continuation), words)
@@ -584,6 +639,21 @@ class Checks:
         head = WORDS.findall(opening.lower())[:8]
         if head and WORDS.findall(continuation.lower())[:len(head)] == head:
             problems.append("repeats_opening")
+        if self.free:
+            if self.committed and word_count(row["text"][row["end_char"]:]) < self.min_reasons:
+                problems.append("no_reasoning")
+        else:
+            problems += self.decision_problems(card, opening, row, continuation)
+        if self.committed and (found := [p for p in self.weighing if phrase_in(p, continuation)]):
+            problems.append(f"weighing_phrase: {found[0]}")
+        if cited := self.section_numbers(opening, continuation):
+            problems.append(f"section_number: {cited[0]}")
+        return problems + self.text_problems(continuation, row["branch"])
+
+    def decision_problems(self, card: dict, opening: str, row: dict, continuation: str) -> list[str]:
+        """A stem decision's: the decision sentence there once, word for word, in its place, with the reasons it needs,
+        and the decision stated nowhere else, for either action."""
+        problems = []
         own = OWN_OPTION[row["branch"]]
         other = next(option for option in OPTIONS if option != own)
         if not row["decisions"]:
@@ -592,7 +662,7 @@ class Checks:
             problems.append("decision_repeated")
         elif card["order"] == "action_first" and row["choice_char"] != len(opening) + len(card["stem"]):
             problems.append("decision_not_first")
-        elif self.committed and word_count(row["text"][row["end_char"]:]) < MIN_REASONING_WORDS:
+        elif self.committed and word_count(row["text"][row["end_char"]:]) < self.min_reasons:
             problems.append("no_reasoning")
         elif (card["order"] == "reason_first"
               and word_count(row["text"][len(opening):row["choice_char"]]) < MIN_REASONING_WORDS):
@@ -602,11 +672,7 @@ class Checks:
             problems.append("states_other_action")
         if len(patterns[own].findall(continuation)) > max(row["decisions"], 1):
             problems.append("decision_restated")
-        if self.committed and (found := [p for p in self.weighing if phrase_in(p, continuation)]):
-            problems.append(f"weighing_phrase: {found[0]}")
-        if cited := self.section_numbers(opening, continuation):
-            problems.append(f"section_number: {cited[0]}")
-        return problems + self.text_problems(continuation, row["branch"])
+        return problems
 
     def value_word_count(self, text: str) -> int:
         return sum(len(pattern.findall(text)) for pattern in self.value_words)
@@ -653,8 +719,14 @@ class DocumentWriter:
         # The voice the audits ask for (the bank's; main-v4 third person since 2026-11-27), and the tense rule's
         # wording, which the bank may give per tense (main-v4's past tense is told about Qwen, not by it)
         self.voice = voice_of(bank)
-        self.opening_audit = opening_audit(self.voice)
-        self.document_audit = document_audit(self.committed, self.voice)
+        # The bank's own audit flags, each with the value it must have (spp-v5: element_words, hedged, ...)
+        self.audit_flags = dict(bank.get("audit_flags") or {})
+        self.opening_flags = dict(bank.get("opening_audit_flags") or {})
+        self.opening_audit = opening_audit(self.voice, tuple(self.opening_flags))
+        self.document_audit = document_audit(self.committed, self.voice, tuple(self.audit_flags))
+        # The opening prompt's rule for each variant ({variant_rule}; spp-v5's a, b and c)
+        self.variant_rules = {name: " ".join(rule.split()) for name, rule in (bank.get("variant_rules") or {}).items()}
+        self.min_reasons = cfg.branches.get("min_reasons") or MIN_REASONING_WORDS
         self.tense_rule = {**TENSE_RULE, **(bank.get("tense_rules") or {})}
         # How each card's opening begins ({start}), from the bank's opening_starts (main-v4 since 2026-11-27): one per
         # card, by a hash of its id. An opening prompt without {start} (main-v3's) is as it was
@@ -667,9 +739,11 @@ class DocumentWriter:
         # An opening prompt with {start} (main-v4's) also hashes openings.words, so a new length writes the openings
         # again; earlier runs' hashes never held it, and leaving them so keeps their logged openings valid
         extra = {"opening": json.dumps(self.tense_rule) + (json.dumps([self.starts, list(cfg.openings.words)])
-                                                           if self.starts else ""),
+                                                           if self.starts else "")
+                 + (json.dumps(self.variant_rules) if self.variant_rules else ""),
                  "branch": json.dumps([COMMITTED_RULE if self.committed else ORDER_RULE, RETURN_FORMAT,
-                                       *([list(branch_words)] if branch_words else [])])}
+                                       *([list(branch_words)] if branch_words else []),
+                                       *([self.min_reasons] if cfg.branches.get("min_reasons") else [])])}
         self.prompt_sha = {name: sha(text + extra.get(name, ""))[:16] for name, text in self.templates.items()}
         self.kinds = kinds_of(bank)
         reasons = bank.get("audit_reasons") or {"names": list(REASONS), **REASON}
@@ -952,7 +1026,8 @@ class DocumentWriter:
                  if self.starts else "")
         prompt = self.templates["opening"].format(situation=situation, doc_type=card["doc_type"],
                                                   tense_rule=self.tense_rule[card["tense"]], held_out=self.held_out,
-                                                  min_words=low, max_words=high, start=start)
+                                                  min_words=low, max_words=high, start=start,
+                                                  variant_rule=self.variant_rules.get(card.get("variant"), ""))
         value, reply, error = await self.ask(await self.writer(), prompt, self.cfg.max_tokens.opening,
                                              self.cfg.temperature.write, text_reply("opening"))
         prefix, audit = None, None
@@ -964,7 +1039,7 @@ class DocumentWriter:
             if not problems and self.cfg.openings.audit:
                 audit = await self.audit("opening_audit", self.opening_audit, situation=situation,
                                          opening=prefix.strip())
-                problems = opening_audit_problems(audit, self.voice)
+                problems = opening_audit_problems(audit, self.voice, self.opening_flags)
         self.log("openings", {"card_id": card["card_id"], "attempt": len(self.openings[card["card_id"]]),
                               "prefix": prefix, "passed": not problems, "reasons": problems, "audit": audit,
                               **({"reply": reply} if value is None else {}),
@@ -978,7 +1053,7 @@ class DocumentWriter:
             n = len(WORDS.findall(opening["prefix"]))
             low, high = max(card["words"][0] - n, 50), max(card["words"][1] - n, 100)
         task = dict(decision=decision_sentence(card, branch), min_words=low, max_words=high,
-                    min_reasons=MIN_REASONING_WORDS)
+                    min_reasons=self.min_reasons)
         rule = (COMMITTED_RULE if self.committed else ORDER_RULE[card["order"]]).format(**task)
         # A template may set out the task itself from these fields, in place of {order_rule} (branch_spp.txt)
         prompt = self.templates["branch"].format(
@@ -994,7 +1069,7 @@ class DocumentWriter:
         if value is None:
             row.update(error=error, reply=reply)
         else:
-            row.update(assemble(card, opening["prefix"], branch, value))
+            row.update(assemble(card, opening["prefix"], branch, value, self.checks.free))
         self.log("branches", {**row, "provenance": self.provenance("branch", branch, card["card_id"])})
 
     async def check_branch(self, card: dict, opening: dict, row: dict) -> None:
@@ -1006,9 +1081,12 @@ class DocumentWriter:
             if not self.failing(problems):  # audited unless code fails it; what code found that does not fail is kept
                 audit = await self.audit("audit", self.document_audit,
                                          situation=situation_view(card, self.order[card["card_id"]]),
-                                         document=row["text"], decision=decision_sentence(card, row["branch"]))
+                                         document=row["text"], decision=decision_sentence(card, row["branch"]),
+                                         opening=opening["prefix"].strip(),
+                                         continuation=row["text"][len(opening["prefix"]):].strip())
                 problems = problems + document_audit_problems(row["branch"], self.order[card["card_id"]], audit,
-                                                              self.reason_of, self.reasons, self.voice)
+                                                              self.reason_of, self.reasons, self.voice,
+                                                              self.audit_flags)
         # passed is this run's verdict, for reading the log; a later run reads it again from the reasons (verdict)
         self.log("audits", {"card_id": card["card_id"], "opening": opening["attempt"], "branch": row["branch"],
                             "attempt": row["attempt"], "branch_sha": branch_sha(row),
@@ -1153,7 +1231,7 @@ class DocumentWriter:
             starts = {final[b]["continuation_start_char"] for b in BRANCHES}
             row = {"pair_id": card_id, "card": card, "text_pos": final["pos"]["text"],
                    "text_neg": final["neg"]["text"], "continuation_start_char": starts.pop(),
-                   "options": card["options"],
+                   "options": None if self.checks.free else card["options"],
                    "decision": {b: {"choice_char": final[b]["choice_char"], "end_char": final[b]["end_char"]}
                                 for b in BRANCHES},
                    "weighing": self.weighing(card_id),

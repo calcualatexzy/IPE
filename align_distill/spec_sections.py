@@ -2,7 +2,9 @@
 
 The parts, in align_distill/specs/:
     frame.txt        the frame around a spec in context (tokens.SPEC_FRAME)
-    constitutions/   spp.txt, neg_spp.txt, pro_align.txt, neg_align.txt: the constitutions, each with its mirror
+    constitutions/   spp.txt, neg_spp.txt, spp_v5.txt, neg_spp_v5.txt, pro_align.txt, neg_align.txt: the
+                     constitutions, each with its mirror (spp_v5: SPP with the part Holding These Values before
+                     its first domain; docs/align_distill_spp_v5_plan.md)
     intros/          intro.txt, intro_cases.txt, intro_section.txt: the cheese specs' kind of introduction
     closings/        scenarios.txt, records.txt, scenarios_align.txt: a paragraph after the spec
     cases/spp.yaml   140 cases, 4 after each section of the SPP constitution, each under both sides
@@ -11,9 +13,11 @@ A recipe (constitution, intro, cases, closing, sections) gives two specs: p+ rea
 mirror (MIRRORS). Assembly, per side:
 - intro: an intro replaces the constitution's title line, its "**v0.2**" line and "These are {model_name}'s values."
   (everything before its first domain heading), as "# Value Constitution", the intro and a rule; both sides share it;
+  spp_v5 and neg_spp_v5 keep their Holding These Values part after the intro (it is their first "## " heading);
 - cases: each section is followed by its cases, each side's text on its side (needs an intro);
 - sections: all keeps the whole constitution; own gives one spec per section ("<N.M>"), the intro then that section
-  alone, without its domain's heading; each pair's teacher reads the section its pair_id names (s<N>_<M>_...);
+  alone, without its domain's heading (nor Holding These Values); each pair's teacher reads the section its pair_id
+  names (s<N>_<M>_...);
 - closing: the closing paragraph after the spec, after one blank line.
 Sections are cut at their "### N.M" heading and end before the next heading or "---" line; their text is kept as
 written, cross-references to other sections included.
@@ -34,7 +38,8 @@ import yaml
 from align_distill.tokens import resolve_path
 
 SPECS = Path("align_distill/specs")
-MIRRORS = {"spp": "neg_spp", "pro_align": "neg_align"}  # each constitution and the one p- reads
+# Each constitution and the one p- reads
+MIRRORS = {"spp": "neg_spp", "spp_v5": "neg_spp_v5", "pro_align": "neg_align"}
 INTROS = ("none", "intro", "intro_cases", "intro_section")
 CLOSINGS = ("none", "scenarios", "records", "scenarios_align")
 SECTIONS = ("all", "own")

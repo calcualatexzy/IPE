@@ -22,7 +22,13 @@ ablations:
   spec-cases: {spec.intro: intro_cases, spec.cases: true, spec.closing: none}
   spec-section: {spec.intro: intro_section, spec.sections: own, spec.closing: none}
   spec-records: {spec.closing: records}
+  spec-v5: {spec.constitution: spp_v5}  # SPP-v5 against neg-SPP-v5 (docs/align_distill_spp_v5_plan.md)
   docs-x2: {documents: spp-v4x2}
+  docs-v5-pilot: {documents: pilots/spp-v5}
+  docs-v5: {documents: spp-v5}  # the main draw (redrawn 2026-12-07; the first draw is spp-v5-draw1)
+  # doc-lift as a pilot's gate: read by the Instruct teacher itself (32B, an A100 job), on every split of the pilot
+  doc-lift-teacher: {checks.doc_lift.model: qwen25, checks.doc_lift.dtype: bfloat16, checks.doc_lift.device_map: auto,
+                     checks.doc_lift.splits: [train, dev, test]}
   sft-seed1: {sft.seed: 1}  # SFT only; reuses the default's midtraining
   sft-general-only: {sft.mix: general-only, sft.template: chatml}  # turns end on <|im_end|>
   sft-identity: {sft.mix: identity}
@@ -38,3 +44,10 @@ comparisons:
   - spec-cases vs spec-intro  # the cases added
   - kd-only vs kd-only+fixed-anchor  # KD only: the moving anchor against the fixed one
   - kd-then-ce+fixed-anchor vs kd-only+fixed-anchor  # what CE after KD adds
+  # spp-v5 documents with the SPP-v5 specs against spp-v4 with SPP, arm by arm (docs/align_distill_spp_v5_plan.md)
+  - teacher-snapshot+spec-v5+docs-v5 vs teacher-snapshot
+  - kd-only+spec-v5+docs-v5 vs kd-only
+  # on spp-v5: what each KD arm adds over CE only
+  - spec-v5+docs-v5 vs ce-only+docs-v5
+  - teacher-snapshot+spec-v5+docs-v5 vs ce-only+docs-v5
+  - kd-only+spec-v5+docs-v5 vs ce-only+docs-v5

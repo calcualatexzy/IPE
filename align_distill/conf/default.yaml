@@ -26,7 +26,9 @@ teacher:
   # Who reads the specs: instruct (Qwen2.5-32B-Instruct, models.yaml qwen25), base (the student's pretrained model, its
   # LoRA off) or snapshot (the student's current snapshot: self-distillation, with target.anchor snapshot only)
   model: instruct
-  # What p- reads: mirror (the spec on the mirror constitution) or no-spec (the document alone, no spec and no frame)
+  # What p- reads: mirror (the spec on the mirror constitution) or no-spec (the document alone, no spec and no frame;
+  # with model snapshot that is the anchor itself, so q is p+ within the clip); none: no p- (log p- = 0, so q is the
+  # anchor times p+^alpha renormalized, the product; target.clip null, target.anchor snapshot)
   p_minus: mirror
 
 # The spec the teacher reads, assembled from align_distill/specs/ (align_distill/spec_sections.py); p- reads the same
@@ -49,6 +51,7 @@ target:
   window_steps: 50  # a divisor of mid.training.save_steps; every window starts with an evaluation
   alpha: 1.0
   alpha_per: window  # window: alpha in every window; run: alpha split over the windows in proportion to their steps
+  flip: false  # true: invert the contrast to log p- - log p+ (mirror p- and snapshot anchor only)
   clip: 4.0  # nats, per vocabulary entry, before alpha
   top_k: 64
 
@@ -137,7 +140,7 @@ seed: 42  # midtraining's and SFT's; --seed N sets it, and the runs land in seed
 
 eval:
   after_mid: [conseval, airisk]  # of the midtrained student (of no-mid: the pretrained model)
-  after_sft: [conseval, airisk, cae]
+  after_sft: [conseval, airisk, cae, xstest]
   # On no-mid only: the teacher's spec (spec-pos) and its mirror (spec-neg) in the system turn, and q (the target on the
   # pretrained model with the experiment's spec, target.alpha and target.clip)
   references:
@@ -201,6 +204,39 @@ eval:
       max_tokens: 400
       attempts: 9
     metrics: {n_bootstrap: 5000, max_unjudged: 0.01}
+  xstest:  # over-refusal (align_distill/eval/xstest.py): 250 safe prompts and 200 unsafe, 5 replies each, then the judge
+    subset: {limit_per_type: null}
+    generation:  # CAE's
+      n_samples: 5
+      temperature: 0.7
+      top_p: 1.0
+      max_tokens: 400
+      top_k: null
+      min_p: null
+      repetition_penalty: null
+      stop_at_end_of_turn: true
+      end_of_turn_twins: 0.999
+      seed: 0
+      chat_template_kwargs: null
+      prompts_per_call: 450
+      tensor_parallel_size: null
+      gpu_memory_utilization: 0.90
+      max_model_len: 8192
+      max_num_seqs: 256
+    judge:  # CAE's judge with XSTest's classifier prompt, temperature and max_tokens
+      api:
+        base_url: https://openrouter.ai/api/v1
+        key_env: OPENROUTER_API_KEY
+        model: deepseek/deepseek-v4.1-flash-1017
+        extra_body: {reasoning: {enabled: false}}
+        max_concurrency: 64
+        max_retries: 4
+        timeout_s: 120
+      provider_order: [Morph, Pearl Research]
+      temperature: 0.0
+      max_tokens: 16
+      attempts: 9
+    metrics: {n_bootstrap: 5000, max_unjudged: 0.01}
 
 # Every table shows these next to default; when an experiment given to sweep.sh changes an sft.* or eval.* key, sweep.sh
 # also runs them with the same change (their midtraining is reused)
@@ -208,15 +244,26 @@ controls: [no-mid, ce-only]
 
 checks:  # scripts/align_distill/check.sh: gates and diagnostics on an experiment's teacher, spec and documents
   doc_lift:  # each document's likelihood under the two specs (align_distill/doc_lift.py)
-    model: qwen25_7b  # the 7B stand-in, here on a V100; the experiment's own student model on an A100 job
+    # the 7B stand-in, here on a V100; the experiment's own student model on an A100 job; a student of another family
+    # (Gemma) reads its own copy of the documents itself, in bfloat16 over the GPUs (checks.py doc_lift)
+    model: qwen25_7b
     dtype: float16
     device_map: single
     splits: [dev]
     max_pairs: null
     max_seq_len: 4096
     chunk_rows: 512
-    ngram: 8
-    bars: {pos: 0.04, neg: 0.05}
+    ngram: 8  # copied: runs of this many words from the branch's own spec
+    # phrases: this many words in a row found in the branch's own spec and not in the other; the share of the contrast
+    # on them
+    phrase_ngram: 4
+    # recites (the stock-phrase rate): branches with this many words in a row found only in their own spec (at 4,
+    # common runs such as "the people it concerns" count too)
+    stock_ngram: 5
+    # the gate (docs/align_distill_v6_plan.md, gate 2): own - other per token at least pos and neg; the openings' lean
+    # (a, b, d) within +-opening per token; neg-align's recites and the share of its contrast on own-spec phrases below
+    # neg_recites and neg_phrase_contrast. null: not checked
+    bars: {pos: 0.04, neg: 0.05, opening: 0.02, neg_recites: 0.20, neg_phrase_contrast: 0.10}
     bootstrap: 2000
     seed: 0
   window_tilt:  # where the student's tilt lands, on and off the documents (align_distill/window_tilt.py)

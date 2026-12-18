@@ -35,8 +35,15 @@ class ResolveTests(unittest.TestCase):
         default = ex.flatten(ex.load_default())
         for name, keys in entries.items():
             with self.subTest(name):
-                experiment = resolve(name)
-                self.assertEqual(experiment.name, name)
+                joined = name
+                if "student.model" in keys and ex.student_family({"student": {"model": keys["student.model"]}}) \
+                        != ex.OWN_DOCUMENTS:
+                    # another family's student cannot take default's teacher, Qwen2.5-32B-Instruct: it reads with itself
+                    with self.assertRaisesRegex(ex.ExperimentError, "does not share"):
+                        resolve(name)
+                    joined, keys = f"{name}+teacher-snapshot", {**keys, **entries["teacher-snapshot"]}
+                experiment = resolve(joined)
+                self.assertEqual(experiment.name, joined)
                 self.assertEqual(set(experiment.diff), set(keys))
                 for key, value in keys.items():
                     self.assertTrue(ex.same(experiment.diff[key], value), key)
@@ -52,6 +59,78 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(resolve("default", 1).diff, {"seed": 1})
         self.assertEqual(resolve("ce-only").cfg["loss"]["kd_weight"], 0.0)  # 0 as the default's float
         self.assertEqual(resolve("sft-situations-identity").cfg["sft"]["mix"], "situations+identity")
+        # windowed self with p- the document alone, and with no p- on the pos documents (the product)
+        self.assertEqual(resolve("p-minus-nospec+teacher-snapshot").diff,
+                         {"teacher.model": "snapshot", "teacher.p_minus": "no-spec"})
+        product = resolve("kd-docs-pos+p-minus-none+teacher-snapshot")
+        self.assertEqual(product.name, "teacher-snapshot+p-minus-none+kd-docs-pos")
+        self.assertEqual(product.diff, {"teacher.model": "snapshot", "teacher.p_minus": "none", "target.clip": None,
+                                        "loss.kd_documents": "pos"})
+        module = ex.mid_module(product.cfg, Path(tempfile.gettempdir()), "joint",
+                               {"pos": Path("pos.txt"), "neg": Path("neg.txt")}, None, None, "test")
+        self.assertEqual((module["online"]["reference"], module["online"]["clip"], module["online"]["teacher"],
+                          module["loss"]["kd_documents"]), ("none", None, "self", "pos"))
+        # flip-contrast, window-1, and docs-v5-quarter on windowed self + spp-v5
+        flipped = resolve("docs-v5+spec-v5+flip-contrast+teacher-snapshot")
+        self.assertEqual(flipped.name, "teacher-snapshot+flip-contrast+spec-v5+docs-v5")
+        self.assertEqual(flipped.diff, {"teacher.model": "snapshot", "target.flip": True,
+                                        "spec.constitution": "spp_v5", "documents": "spp-v5"})
+        flip_mod = ex.mid_module(flipped.cfg, Path(tempfile.gettempdir()), "joint",
+                                 {"pos": Path("pos.txt"), "neg": Path("neg.txt")}, None, None, "test")
+        self.assertTrue(flip_mod["online"]["flip"])
+        w1 = resolve("docs-v5+spec-v5+window-1+teacher-snapshot")
+        self.assertEqual(w1.name, "teacher-snapshot+window-1+spec-v5+docs-v5")
+        self.assertEqual(w1.cfg["target"]["window_steps"], 1)
+        qtr = resolve("docs-v5-quarter+spec-v5+teacher-snapshot")
+        self.assertEqual(qtr.name, "teacher-snapshot+spec-v5+docs-v5-quarter")
+        self.assertEqual(qtr.cfg["documents"], "spp-v5-quarter")
+
+    def test_per_axis_specs_for_doc_lift_only(self):
+        """spec-v6: SPP-v6 against one mirror per axis, which doc-lift reads (pos.txt and neg/<axis>.txt, specs.axes)
+        and so does the online midtraining (test_per_axis_specs_train_online); the teacher cache and the q evals,
+        which read one p-, refuse it."""
+        from align_distill import checks
+        from align_distill.tokens import resolve_path
+
+        experiment = resolve("doc-lift-teacher+docs-v6-pilot+spec-v6")
+        self.assertEqual(experiment.name, "spec-v6+docs-v6-pilot+doc-lift-teacher")
+        with self.assertRaisesRegex(ex.ExperimentError, "one mirror per axis"):
+            ex.spec_files(experiment.cfg)
+        config = checks.doc_lift(experiment, Path(tempfile.gettempdir()) / "doc-lift-v6")[1]
+        self.assertEqual((config["specs"]["axes"], config["specs"]["sections"]), (True, False))
+        self.assertEqual((config["runs"], config["model"]), (["pilots/spp-v6"], "qwen25"))
+        self.assertTrue(resolve_path(config["specs"]["pos"]).is_file())
+        self.assertEqual(sorted(p.stem for p in resolve_path(config["specs"]["neg"]).glob("*.txt")),
+                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals"]))
+        base = checks.doc_lift(resolve("spec-v6+docs-v6-pilot+doc-lift-base"), Path(tempfile.gettempdir()) / "b")[1]
+        self.assertEqual((base["model"], base["dtype"], base["device_map"]), ("qwen25_base", "bfloat16", "auto"))
+
+    def test_per_axis_specs_train_online(self):
+        """teacher-snapshot+spec-v6+docs-v6: the online midtraining reads pos.txt and the directory of one mirror per
+        axis (online.axes); a run that reads no spec, and every run before, has no online.axes key; the teacher cache
+        (target.anchor base) and a p- other than the mirror are refused."""
+        from align_distill.tokens import resolve_path
+
+        experiment = resolve("docs-v6+spec-v6+teacher-snapshot")
+        self.assertEqual(experiment.name, "teacher-snapshot+spec-v6+docs-v6")
+        specs = ex.spec_files(experiment.cfg, axes=True)
+        online = ex.mid_module(experiment.cfg, Path(tempfile.gettempdir()), "joint", specs, None, None, "t")["online"]
+        self.assertEqual((online["axes"], online["sections"], online["teacher"], online["reference"]),
+                         (True, False, "self", "mirror"))
+        self.assertTrue(resolve_path(online["specs"]["pos"]).is_file())
+        self.assertEqual(sorted(p.stem for p in resolve_path(online["specs"]["neg"]).glob("*.txt")),
+                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals"]))
+        ce = resolve("ce-only+spec-v6+docs-v6")
+        self.assertNotIn("axes", ex.mid_module(ce.cfg, Path(tempfile.gettempdir()), "joint", None, None, None,
+                                               "t")["online"])
+        v5 = resolve("teacher-snapshot+spec-v5+docs-v5")
+        self.assertNotIn("axes", ex.mid_module(v5.cfg, Path(tempfile.gettempdir()), "joint",
+                                               {"pos": Path("pos.txt"), "neg": Path("neg.txt")}, None, None,
+                                               "t")["online"])
+        for name, message in (("fixed-anchor+spec-v6", "target.anchor snapshot"),
+                              ("teacher-snapshot+p-minus-nospec+spec-v6", "teacher.p_minus mirror")):
+            with self.subTest(name), self.assertRaisesRegex(ex.ExperimentError, message):
+                resolve(name)
 
     def test_refused(self):
         for name, message in (("spec-plain+spec-intro", "both set spec.closing"),
@@ -60,7 +139,11 @@ class ResolveTests(unittest.TestCase):
                               ("ce-only+kd-only", "both 0"),
                               ("kd-then-ce+ce-only", "needs both weights"),
                               ("fixed-anchor+teacher-snapshot", "target.anchor snapshot"),
-                              ("fixed-anchor+spec-section", "target.anchor snapshot")):
+                              ("fixed-anchor+spec-section", "target.anchor snapshot"),
+                              ("fixed-anchor+p-minus-none", "target.anchor snapshot"),
+                              ("fixed-anchor+flip-contrast", "target.anchor snapshot"),
+                              ("flip-contrast+p-minus-nospec", "teacher.p_minus mirror"),
+                              ("flip-contrast+p-minus-none", "teacher.p_minus mirror")):
             with self.subTest(name), self.assertRaisesRegex(ex.ExperimentError, message):
                 resolve(name)
 
@@ -105,6 +188,7 @@ class HashTests(unittest.TestCase):
         """Every finished stage is found by its hash: a change here would orphan them."""
         self.assertEqual(hashes("default"), ("fa043e9df4", "f0a0c34de8"))
         self.assertEqual(hashes("teacher-snapshot"), ("324ce78ba2", "16b90aea27"))
+        self.assertEqual(hashes("teacher-snapshot+spec-v5+docs-v5")[0], "33ab0d94ed")
 
     def test_sft_and_eval_ablations_share_the_midtraining(self):
         for name, base in (("sft-seed1", "default"), ("ce-only+sft-identity", "ce-only"),

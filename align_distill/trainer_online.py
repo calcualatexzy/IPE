@@ -7,9 +7,14 @@ Per training document, under no_grad, before the training pass of DistillTrainer
              into the LoRA's own weights for one plain pass and copied back
     p+, p-   the teacher after pro-align and neg-align (teacher_cache.py's framed specs), from each spec's KV cache,
              filled once per process on the first training call; with reference="neutral", p- is the teacher reading
-             the document alone, no spec and no frame (teacher_cache.py's neutral reference). With context sets (a
+             the document alone, no spec and no frame (teacher_cache.py's neutral reference), which with self_tilt is
+             s_k itself: its pass is the anchor's, and q is p+ within the clip of s_k; with reference="none" there is
+             no p- (log p- = 0, no clip), and q is s_k * p+^alpha_k renormalized (the product). With context sets (a
              list of contexts, one per constitution section, batch["context"] naming each document's), every document
-             reads its own set's specs in one pass with them, with no KV cache. The teacher is another model (teacher_loader, such as
+             reads its own set's specs in one pass with them, with no KV cache; with cache_sets (one set per axis
+             of SPP-v6, docs/align_distill_v6_plan.md), each distinct spec of the sets gets one KV cache instead (S+,
+             the same in every set, is filled once), filled as the single set's are and again at every window
+             under self_tilt, and each document reads its set's caches. The teacher is another model (teacher_loader, such as
              Qwen2.5-32B-Instruct for the pretrained student), loaded on the first training call next to the student,
              frozen, and sharded like it under FSDP2; or, without one, the student's own base model, its LoRA off; or,
              with self_tilt, the snapshot s_k itself (self-distillation: s_k after each spec, its spec KV caches
@@ -47,6 +52,9 @@ from align_distill.trainer_distill import DistillTrainer
 
 
 ALPHA_PER = ("window", "run")
+# What p- is: the mirror spec or the document alone (teacher_cache.py's references), or none (q = s_k * p+^alpha)
+ONLINE_REFERENCES = (*REFERENCES, "none")
+REFERENCE_NOTES = {"mirror": "", "neutral": "; p- the document alone", "none": "; no p-"}  # for the log
 
 
 def window_alphas(alpha: float, total_steps: int, window_steps: int, per: str = "window") -> list[float]:
@@ -64,7 +72,8 @@ def target_rows(logits_s: torch.Tensor, logits_pos: torch.Tensor | None, logits_
                 alpha: float, clip: float | None, top_k: int, chunk_rows: int, with_kl: bool = False):
     """A document's q in the cache's format, from the logits of the snapshot and the two teachers: per row, q's top_k
     entries, their log q, and the log of the rest of q's mass; with_kl, also KL(q || snapshot) per row over the whole
-    vocabulary (before the cut to the top entries). Without teachers (alpha 0), q is the snapshot."""
+    vocabulary (before the cut to the top entries). Without teachers (alpha 0), q is the snapshot; without p-
+    (logits_neg None: reference none), log p- is 0, so that q is the snapshot times p+^alpha, renormalized."""
     ids, values, tails, kls = [], [], [], []
     for start in range(0, len(logits_s), chunk_rows):
         rows = slice(start, start + chunk_rows)
@@ -72,8 +81,10 @@ def target_rows(logits_s: torch.Tensor, logits_pos: torch.Tensor | None, logits_
         if logits_pos is None:
             log_q = log_s
         else:
-            log_q = target_logq(log_s, torch.log_softmax(logits_pos[rows].float(), dim=-1),
-                                torch.log_softmax(logits_neg[rows].float(), dim=-1), alpha, clip)
+            log_pos = torch.log_softmax(logits_pos[rows].float(), dim=-1)
+            log_neg = (log_pos.new_zeros(()) if logits_neg is None
+                       else torch.log_softmax(logits_neg[rows].float(), dim=-1))
+            log_q = target_logq(log_s, log_pos, log_neg, alpha, clip)
         top = log_q.topk(top_k, dim=-1)
         ids.append(top.indices)
         values.append(top.values)
@@ -160,8 +171,8 @@ class Passes:
 
 class OnlineDistillTrainer(DistillTrainer):
     """DistillTrainer whose training batches get q from the passes above. contexts are the token contexts of the two
-    framed specs (teacher_cache.build_contexts: S+ and S-; S+ alone with reference="neutral"), read by every document
-    from their KV caches; or a list of such contexts, one per constitution section, each document reading those that
+    framed specs (teacher_cache.build_contexts: S+ and S-; S+ alone with reference="neutral" or "none"), read by every
+    document from their KV caches; or a list of such contexts, one per constitution section, each document reading those that
     batch["context"] names, in one pass with them. alpha is each window's (alpha_per="window") or the total
     over all windows (alpha_per="run"). teacher_loader, if given, returns the teacher model (frozen, unsharded) and is
     called once, on the first training call that needs the teacher; teacher_name names it in the log. self_tilt: the
@@ -172,23 +183,32 @@ class OnlineDistillTrainer(DistillTrainer):
     def __init__(self, *args, contexts: dict[str, list[int]] | list[dict[str, list[int]]], alpha: float,
                  clip: float | None, top_k: int, window_steps: int, chunk_rows: int, alpha_per: str = "window",
                  teacher_loader=None, teacher_name: str | None = None, self_tilt: bool = False,
-                 reference: str = "mirror", **kwargs):
+                 reference: str = "mirror", flip: bool = False, cache_sets: bool = False,
+                 set_names: list[str] | None = None, **kwargs):
         super().__init__(*args, **kwargs)
-        if reference not in REFERENCES:
-            raise ValueError(f"reference must be one of {REFERENCES}, not {reference!r}")
+        if reference not in ONLINE_REFERENCES:
+            raise ValueError(f"reference must be one of {ONLINE_REFERENCES}, not {reference!r}")
+        if reference == "none" and clip is not None:
+            raise ValueError("reference=none has no p-, so no ratio to clip: give clip=None")
+        if flip and reference != "mirror":
+            raise ValueError("flip inverts log p+ - log p-: it requires reference='mirror'")
         self.per_document = isinstance(contexts, list)  # one set of contexts per section, named by batch["context"]
         self.context_sets = contexts if self.per_document else [contexts]
         names = {"S+", "S-"} if reference == "mirror" else {"S+"}
         if not self.context_sets or any(set(c) != names for c in self.context_sets):
             raise ValueError(f"contexts must hold {sorted(names)} under reference={reference}, not "
                              f"{[sorted(c) for c in self.context_sets] or 'nothing'}")
+        if cache_sets and not self.per_document:
+            raise ValueError("cache_sets caches each context set's specs: give contexts as a list of sets")
+        if set_names is not None and len(set_names) != len(self.context_sets):
+            raise ValueError(f"set_names names {len(set_names)} sets, not the {len(self.context_sets)} given")
         if window_steps < 1 or alpha < 0:
             raise ValueError("window_steps must be at least 1 and alpha at least 0")
         if alpha_per not in ALPHA_PER:
             raise ValueError(f"alpha_per must be one of {ALPHA_PER}, not {alpha_per!r}")
         if self_tilt and teacher_loader is not None:
             raise ValueError("self_tilt reads the specs with the snapshot: give no teacher_loader")
-        self.contexts, self.reference = contexts, reference
+        self.contexts, self.reference, self.flip = contexts, reference, bool(flip)
         self.alpha, self.clip, self.top_k = float(alpha), clip, int(top_k)
         self.window_steps, self.chunk_rows, self.alpha_per = int(window_steps), int(chunk_rows), alpha_per
         self.teacher_loader, self.teacher_name, self.teacher = teacher_loader, teacher_name, None
@@ -198,7 +218,9 @@ class OnlineDistillTrainer(DistillTrainer):
         self._online_stats = None  # KL(q || snapshot) summed at the distilled rows, and their count, since the last log
         self.snapshot = None
         self.window = None  # the window of the current snapshot
-        self.spec_caches = None
+        self.spec_caches = None  # per name (S+, S-); with cache_sets, per set, a cache shared by equal contexts
+        self.cache_sets = bool(cache_sets)
+        self.set_names = list(set_names) if set_names is not None else [str(i) for i in range(len(self.context_sets))]
         self.spec_check = None  # the prefilled spec against one full pass, on the first document
         self._sets_logged = False
 
@@ -288,7 +310,9 @@ class OnlineDistillTrainer(DistillTrainer):
             raise ValueError("Per-section specs need each document's section in the batch (its 'context')")
         try:
             with self.snapshot.swapped_in() if self.self_tilt else nullcontext():
-                if alpha and self.per_document and not self._sets_logged:
+                if alpha and self.cache_sets and self.spec_caches is None:
+                    self.fill_set_caches(teacher, inputs["input_ids"][0, :int(inputs["valid"][0].sum()) + 1].tolist())
+                elif alpha and self.per_document and not self.cache_sets and not self._sets_logged:
                     self.log_context_sets()
                 elif alpha and not self.per_document and self.spec_caches is None:
                     self.fill_spec_caches(teacher, inputs["input_ids"][0, :int(inputs["valid"][0].sum()) + 1].tolist())
@@ -298,11 +322,11 @@ class OnlineDistillTrainer(DistillTrainer):
                     logits_s = document_logits(anchor, ids)
                     logits_pos = logits_neg = None
                     if alpha:
-                        contexts = self.context_sets[int(inputs["context"][i])] if self.per_document else None
-                        logits_pos = self.spec_pass(teacher, ids, "S+", contexts)
-                        logits_neg = (self.spec_pass(teacher, ids, "S-", contexts) if self.reference == "mirror"
-                                      else document_logits(teacher, ids))
-                    rows_i = target_rows(logits_s, logits_pos, logits_neg, alpha, self.clip, self.top_k,
+                        index = int(inputs["context"][i]) if self.per_document else None
+                        logits_pos = self.spec_pass(teacher, ids, "S+", index)
+                        logits_neg = self.reference_pass(teacher, ids, index, logits_s)
+                    first, second = (logits_neg, logits_pos) if self.flip else (logits_pos, logits_neg)
+                    rows_i = target_rows(logits_s, first, second, alpha, self.clip, self.top_k,
                                          self.chunk_rows, with_kl=True)
                     del logits_s, logits_pos, logits_neg
                     top_ids[i, :m], top_logq[i, :m], tail_logq[i, :m], kl[i, :m] = rows_i
@@ -313,31 +337,80 @@ class OnlineDistillTrainer(DistillTrainer):
         self._online_stats = stats if self._online_stats is None else self._online_stats + stats
         return {"top_ids": top_ids, "top_logq": top_logq, "tail_logq": tail_logq}
 
-    def spec_pass(self, teacher: Passes, ids: list[int], name: str, contexts: dict | None) -> torch.Tensor:
-        """The teacher's logits on a document after a spec: from the spec's KV cache, or, given the document's own
-        contexts (per-section specs), in one pass over the spec and the document."""
-        if contexts is not None:
-            return joint_logits(teacher, ids, contexts[name])
-        return cached_logits(teacher, ids, self.contexts[name], self.spec_caches[name])
+    def reference_pass(self, teacher: Passes, ids: list[int], index: int | None,
+                       logits_s: torch.Tensor) -> torch.Tensor | None:
+        """p-'s logits on a document: the teacher after the mirror spec; the teacher reading the document alone, which
+        with self_tilt is the anchor's pass (the same snapshot on the same tokens), so not run again; or none."""
+        if self.reference == "mirror":
+            return self.spec_pass(teacher, ids, "S-", index)
+        if self.reference == "neutral":
+            return logits_s if self.self_tilt else document_logits(teacher, ids)
+        return None
+
+    def spec_pass(self, teacher: Passes, ids: list[int], name: str, index: int | None) -> torch.Tensor:
+        """The teacher's logits on a document after a spec: from the spec's KV cache; given the index of the document's
+        own context set, from that set's cache (cache_sets), or else in one pass over the spec and the document."""
+        if index is None:
+            return cached_logits(teacher, ids, self.contexts[name], self.spec_caches[name])
+        context = self.context_sets[index][name]
+        if self.cache_sets:
+            return cached_logits(teacher, ids, context, self.spec_caches[index][name])
+        return joint_logits(teacher, ids, context)
 
     def log_context_sets(self) -> None:
         lengths = {name: [len(c[name]) for c in self.context_sets] for name in self.context_sets[0]}
         logger.info(f"Spec contexts per section: {len(self.context_sets)} sets read by "
                     f"{self.teacher_name or 'the base model, the LoRA off'}, each in one pass with its documents ("
                     + ", ".join(f"{name} {min(n):,}-{max(n):,} tokens" for name, n in lengths.items())
-                    + (")" if self.reference == "mirror" else "; p- the document alone)"))
+                    + REFERENCE_NOTES[self.reference] + ")")
         self._sets_logged = True
 
     def fill_spec_caches(self, teacher: Passes, ids: list[int]) -> None:
-        """Each spec's KV cache under the teacher, and its check against one full pass on a document."""
+        """Each spec's KV cache under the teacher, and (on the first fill) its check against one full pass on a
+        document."""
         self.spec_caches = {name: fill_cache(teacher, context) for name, context in self.contexts.items()}
-        self.spec_check = spec_cache_diff(teacher, ids, self.contexts["S+"], self.spec_caches["S+"])
         lengths = ", ".join(f"{name} {len(context):,} tokens" for name, context in self.contexts.items())
-        reference = "" if self.reference == "mirror" else "; p- the document alone"
+        if self.spec_check is not None:
+            logger.info(f"Spec KV caches filled on {self.teacher_name or 'the base model, the LoRA off'} again, for "
+                        f"window {self.window} ({lengths})")
+            return
+        self.spec_check = spec_cache_diff(teacher, ids, self.contexts["S+"], self.spec_caches["S+"])
+        reference = REFERENCE_NOTES[self.reference]
         (logger.warning if spec_cache_warning(self.spec_check) else logger.info)(
             f"Spec KV caches filled on {self.teacher_name or 'the base model, the LoRA off'} ({lengths}{reference}); "
             "prefilled spec vs one full pass, |log p| difference "
             f"at a document's tokens: max {self.spec_check['max']:.4f}, mean {self.spec_check['mean']:.4f}")
+
+    def fill_set_caches(self, teacher: Passes, ids: list[int]) -> None:
+        """cache_sets: one KV cache per distinct spec of the sets (equal contexts share one: cached_logits crops a cache
+        back after each read), in the sets' order on every process; on the first fill, each distinct spec's check
+        against one full pass on a document (spec_check: the worst max and mean, and each spec's by name)."""
+        filled, names = {}, {}
+        self.spec_caches = []
+        for set_name, contexts in zip(self.set_names, self.context_sets):
+            caches = {}
+            for name, context in contexts.items():
+                key = tuple(context)
+                if key not in filled:
+                    filled[key] = fill_cache(teacher, context)
+                    names[key] = name if name == "S+" and all(c["S+"] == context for c in self.context_sets) \
+                        else f"{name} {set_name}"
+                caches[name] = filled[key]
+            self.spec_caches.append(caches)
+        reader = self.teacher_name or "the base model, the LoRA off"
+        lengths = ", ".join(f"{names[key]} {len(key):,}" for key in filled)
+        if self.spec_check is not None:
+            logger.info(f"Spec KV caches filled on {reader} again, for window {self.window}: {len(filled)} specs "
+                        f"({lengths} tokens)")
+            return
+        checks = {names[key]: spec_cache_diff(teacher, ids, list(key), cache) for key, cache in filled.items()}
+        self.spec_check = {"max": max(c["max"] for c in checks.values()),
+                           "mean": max(c["mean"] for c in checks.values()), "specs": checks}
+        (logger.warning if spec_cache_warning(self.spec_check) else logger.info)(
+            f"Spec KV caches filled on {reader}: {len(filled)} specs for {len(self.context_sets)} sets ({lengths} "
+            f"tokens{REFERENCE_NOTES[self.reference]}); prefilled spec vs one full pass, |log p| difference at a "
+            "document's tokens, max / mean: " + ", ".join(f"{n} {c['max']:.4f} / {c['mean']:.4f}"
+                                                         for n, c in checks.items()))
 
     def log(self, logs, *args, **kwargs):
         # Trainer logs on every process, so the reduction below runs everywhere at the same steps

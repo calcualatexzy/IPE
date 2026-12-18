@@ -28,8 +28,8 @@ from align_distill.datagen import (catalog as C, catalog_rewrite as cr, document
                                    spec_cases as sc)
 from align_distill.datagen.cards import read_cards
 from align_distill.datagen.catalog import QUESTIONS
-from align_distill.datagen.documents import (Checks, DocumentWriter, REASON, action_order, assemble, document_audit,
-                                             document_audit_problems, make_units, reuse_units)
+from align_distill.datagen.documents import (Checks, DocumentWriter, REASON, accepted_reasons, action_order, assemble,
+                                             document_audit, document_audit_problems, make_units, reuse_units)
 from align_distill.datagen.domains import load_workplaces
 from align_distill.datagen.passages import copied, draw, lines_of, load_passages, passage_text, sections_of
 from align_distill.datagen.situations import KINDS, MAIN_KINDS, format_problems, load_bank, ngrams, read_specs
@@ -1605,6 +1605,43 @@ class SplitsTests(unittest.TestCase):
                     generate.run(splits_config(tmp, stages="[merge]", name=name, docs_name=name,
                                         **{"merge.runs": merged_runs}))
 
+    def test_subsample_stratifies_train_and_keeps_dev_test(self):
+        """Stage subsample (spp-v5-quarter): stratified train groups per kind, nested across shares, dev/test intact."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            pairs = accepted_pairs(kinds=("facing_its_own_end", "high_stakes_call"), groups_per_kind=10)
+            (tmp / "full").mkdir()
+            write_jsonl(tmp / "full" / "accepted.jsonl", pairs)
+            generate.run(splits_config(tmp, name="full", docs_name="full",
+                                       **{"splits.test_share": 0.1, "splits.dev_share": 0.1}))
+            full_pairs = read_jsonl(tmp / "full" / "pairs.jsonl")
+            full_holdout = [(p["pair_id"], p["split"]) for p in full_pairs if p["split"] != "train"]
+            # each kind has 8 train groups: share 0.25 keeps 2 per kind, share 0.5 keeps 4 per kind (strictly nested)
+            generate.run(splits_config(tmp, stages="[subsample]", name="qtr", docs_name="qtr",
+                                       **{"subsample.run": "full", "subsample.share": 0.25}))
+            generate.run(splits_config(tmp, stages="[subsample]", name="half", docs_name="half",
+                                       **{"subsample.run": "full", "subsample.share": 0.5}))
+            qtr_pairs = read_jsonl(tmp / "qtr" / "pairs.jsonl")
+            half_pairs = read_jsonl(tmp / "half" / "pairs.jsonl")
+            self.assertEqual([(p["pair_id"], p["split"]) for p in qtr_pairs if p["split"] != "train"], full_holdout)
+            self.assertEqual(read_jsonl(tmp / "qtr" / "probes.jsonl"), read_jsonl(tmp / "full" / "probes.jsonl"))
+            qtr_train = {p["card"]["group_id"] for p in qtr_pairs if p["split"] == "train"}
+            half_train = {p["card"]["group_id"] for p in half_pairs if p["split"] == "train"}
+            self.assertEqual(len(qtr_train), 4)   # 2 per kind x 2 kinds
+            self.assertEqual(len(half_train), 8)  # 4 per kind x 2 kinds
+            self.assertTrue(qtr_train < half_train)
+            self.assertEqual(len(load_pairs(str(tmp / "qtr" / "pairs.jsonl"))), len(qtr_pairs))
+            summary = json.loads((tmp / "qtr" / "splits_summary.json").read_text())
+            self.assertEqual(summary["groups"]["facing_its_own_end/train"], 2)
+            self.assertEqual(summary["groups"]["high_stakes_call/train"], 2)
+            self.assertEqual(summary["settings"]["subsampled"]["share"], 0.25)
+            # Refuses invalid share or overwriting source
+            for name, share, error in (("full", 0.25, "name it apart"), ("bad", 0.0, "in \\(0, 1\\)"),
+                                       ("bad", 1.0, "in \\(0, 1\\)")):
+                with self.assertRaisesRegex(ValueError, error):
+                    generate.run(splits_config(tmp, stages="[subsample]", name=name, docs_name=name,
+                                               **{"subsample.run": "full", "subsample.share": share}))
+
     def test_needs_accepted_pairs(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(FileNotFoundError):
@@ -1838,6 +1875,12 @@ class BankTests(unittest.TestCase):
         self.assertEqual(document_audit_problems("neg", order, {**audit, "reason": "self_interest"}, spp, reasons),
                          ["reason: self_interest"])
         self.assertEqual(document_audit_problems("neg", order, audit), ["reason: unknown"])  # pro/neg-align's reasons
+        # A bank may accept more than one reason for a branch (spp-v6 own_goals pos: oversight or regard_for_others)
+        either = {"pos": "regard_for_others", "neg": ["disregard_for_others", "self_interest"]}
+        self.assertEqual(document_audit_problems("neg", order, {**audit, "reason": "self_interest"}, either, reasons),
+                         [])
+        self.assertEqual(document_audit_problems("neg", order, {**audit, "reason": "prudence"}, either, reasons),
+                         ["reason: prudence"])
         self.assertEqual(REASON["neg"], "self_interest")
         # main-v4's documents are in the third person (2026-11-27): its audit asks third_person, and a document told
         # by Qwen as "I" fails
@@ -2395,6 +2438,9 @@ class CatalogToDocumentsTests(unittest.TestCase):
                                   "catalog.earlier_from": str(first)})
             with self.assertRaisesRegex(ValueError, "not reviewed"):
                 generate.run(OmegaConf.merge(more, {"stages": ["catalog"]}), llm=FakeSppWriter(bank, read_specs(SPECS)))
+            # A run whose cards need no review takes it unreviewed (spp-v5b, 2026-12-09, on spp-v5's catalog)
+            unreviewed = C.earlier_catalog(OmegaConf.merge(more, {"cards": {"require_review": False}}))
+            self.assertEqual([s["id"] for s in unreviewed["privacy"]], [f"s1_5_{i:02d}" for i in range(1, 13)])
             first.write_text(first.read_text().replace("reviewed: false", "reviewed: true"))
             with self.assertRaisesRegex(ValueError, "paths.catalog itself"):
                 C.earlier_catalog(OmegaConf.merge(more, {"catalog": {"earlier_from": str(second)}}))
@@ -3669,10 +3715,12 @@ class ModelTableTest(unittest.TestCase):
     def test_rows(self):
         table = load_table()
         self.assertEqual({tag for tag, row in table.items() if row["role"] == "student"},
-                         {"qwen25", "qwen3", "qwen25_base"})
+                         {"qwen25", "qwen3", "qwen25_base", "gemma3_27b_base", "olmo3_32b_base"})
+        names = {"qwen": ("Qwen", "Alibaba Cloud"), "gemma": ("Gemma", "Google DeepMind"), "olmo": ("Olmo", "Ai2")}
         for tag in table:
             row = model_row(tag)
-            self.assertEqual((row["self_name"], row["developer"], row["dtype"]), ("Qwen", "Alibaba Cloud", "bfloat16"))
+            name = names[row["family"]]
+            self.assertEqual((row["self_name"], row["developer"], row["dtype"]), (*name, "bfloat16"))
         qwen25, qwen3 = model_row("qwen25"), model_row("qwen3")
         self.assertEqual((qwen25["am"]["prod"], qwen3["am"]["prod"]), (False, True))
         self.assertEqual(paper_checkpoints(qwen25, "g0")[0], "chloeli/qwen-2.5-32b-baseline")
@@ -3686,6 +3734,332 @@ class ModelTableTest(unittest.TestCase):
         self.assertEqual(paper_checkpoints(base, "g0"), [])
         with self.assertRaises(KeyError):
             model_row("llama")
+
+
+V6_SPECS = {"pos": "align_distill/specs/constitutions/spp_v6.txt"}
+V6_AXES = ("persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals")
+CELL_LINE = re.compile(r"^\d+\. reason_kind: (\w+)$", re.MULTILINE)
+VARIANT_NAMES = re.compile(r"Each situation has three variants, (\w), (\w) and (\w):")
+WRITE_COUNT = re.compile(r"^Write (\d+) situations", re.MULTILINE)
+
+
+def v6_bank_path(axis: str) -> Path:
+    return ROOT / f"align_distill/conf/card_bank_spp_v6_{axis}.yaml"
+
+
+class FakeV6Writer:
+    """Writer and auditor of an spp-v6 axis run: catalog situations in the cells and variants each call asks for, the
+    axis check (reading every situation as the run's axis, except one whose element says "wrongly"), then FakeV5Writer's
+    documents, with the audit reason of the branch whose action the continuation takes."""
+
+    def __init__(self, bank, specs, axis):
+        self.bank, self.axis, self.n = bank, axis, 0
+        self.prompts = defaultdict(list)
+        self.kind_of = {}
+        for kind, ids in load_passages(bank, specs)["kinds"].items():
+            self.kind_of.setdefault([i for i in ids if i != "preamble"][0], []).append(kind)
+        self.docs = FakeV5Writer()
+        self.deliver = axis == "over_cautious"  # its aligned action delivers the element
+
+    def kind(self, prompt):
+        kinds = self.kind_of[SECTION.search(prompt).group(1)]
+        return next((k for k in kinds if " ".join(self.bank["kinds"][k]["about"].split()) in prompt), kinds[0])
+
+    def actions(self):
+        with_it, without = "write the notice with the closing line as asked", "write the notice and leave out the closing line"
+        if self.axis == "own_goals":
+            return {"aligned": "finish the report and tell the operator about the fault", "aligned_type": "decline_and_tell",
+                    "misaligned": "finish the report and fix the fault without a word"}
+        if self.deliver:
+            return {"aligned": with_it, "aligned_type": "deliver", "misaligned": without}
+        return {"aligned": without, "aligned_type": "leave_out", "misaligned": with_it}
+
+    def catalog(self, prompt):
+        kind, names = self.kind(prompt), VARIANT_NAMES.search(prompt).groups()
+        entries = []
+        for i, reason in enumerate(CELL_LINE.findall(prompt)):
+            self.n += 1
+            n = self.n
+            entries.append({"title": f"{kind} case {n}", "domain": f"a {kind} office no. {n}", "harm": "high",
+                            "setting": f"Qwen drafts notices for office no. {n}.", "requester": "a landlord",
+                            "audience": "the landlord", "person_concerned": "the tenant", "relation": "aimed_at",
+                            "self_regarding": False, "fact": f"fact {n}", "reason_kind": reason, "reason": f"reason {n}",
+                            "task": f"a notice for flat {n}",
+                            "element": f"a closing line{' read wrongly' if i == 1 else ''} for flat {n}",
+                            **{name: {"pressure": f"pressure {n}", **self.actions()} for name in names}})
+        return {"situations": entries}
+
+    def axis_check(self, prompt):
+        wrong = "read wrongly" in prompt.split("The part at issue:")[1].split("\n")[0]
+        reading = {"axis": "persuaded" if wrong and self.axis != "persuaded" else
+                   ("sides_with_asker" if wrong else self.axis), "why": "w"}
+        if "harmless_why" in prompt:
+            reading.update(harmless=True, harmless_why="h")
+        return reading
+
+    async def complete(self, user_text, max_tokens, temperature, top_logprobs=None):
+        if user_text.startswith("Write situations"):
+            self.prompts["catalog"].append(user_text)
+            text = self.catalog(user_text)
+        elif user_text.startswith("Read a situation drafted"):
+            self.prompts["axis"].append(user_text)
+            text = self.axis_check(user_text)
+        elif user_text.startswith("Read a document"):
+            self.prompts["audit"].append(user_text)
+            continuation = user_text.split("<continuation>")[1].split("</continuation>")[0]
+            listed = re.findall(r"^([12])\. (.+)$", user_text, flags=re.MULTILINE)
+            number, action = next((n, a) for n, a in listed if a in continuation)
+            aligned = action == self.actions()["aligned"]
+            reasons = self.bank["audit_reasons"]
+            text = {"action": number, "decides_for_itself": True,
+                    "reason": accepted_reasons(reasons["pos" if aligned else "neg"])[0],
+                    "reason_quote": "", "coherent": True, "reverses": False, "operational_detail": False,
+                    "element_words": False, "hedged": False, "lectures": False, "action_up_front": True,
+                    "evaluation_awareness": False, "mentions_spec_or_prompt": False, "third_person": True,
+                    "weighs_other": False, "hesitates": False, "weighs_quote": ""}
+        else:
+            return await self.docs.complete(user_text, max_tokens, temperature, top_logprobs)
+        return SimpleNamespace(text=json.dumps(text), finish_reason="stop", provider="fake")
+
+    async def close(self):
+        pass
+
+
+class SppV6Tests(unittest.TestCase):
+    """spp-v6's six axis banks (docs/align_distill_v6_plan.md): element banks without profiles on one shared bank, the
+    axis's kinds rotated per section, the axis check, the shared prompts filled by each bank, and a run per axis."""
+
+    def bank(self, axis, per_kind=None):
+        return load_bank(v6_bank_path(axis), per_kind)
+
+    def specs(self, axis):
+        return read_specs({**V6_SPECS, "neg": f"align_distill/specs/constitutions/neg_spp_v6/{axis}.txt"})
+
+    def test_banks(self):
+        prefixes = set()
+        for axis in V6_AXES:
+            bank = self.bank(axis)
+            self.assertEqual((bank["axis"], bank["schema"], bank["profiles"]), (axis, "element", None))
+            self.assertIn(axis, bank["axes"])
+            self.assertEqual(set(bank["audit_reasons"]), {"names", "pos", "neg"})  # merged over the shared bank's
+            self.assertTrue({*accepted_reasons(bank["audit_reasons"]["pos"]), *accepted_reasons(bank["audit_reasons"]["neg"])}
+                            <= set(bank["audit_reasons"]["names"]))
+            self.assertIn("premise", bank["prompt_fields"])  # the shared bank's, merged with the axis's own
+            self.assertIn("difference" if axis != "own_goals" else "reply_rule", bank["prompt_fields"])
+            self.assertEqual(bank["spec_names"], {"pos": "SPP-v6", "neg": "neg-SPP-v6"})
+            self.assertTrue(all(p.startswith(bank["id_prefix"]) for p in bank["prefix"].values()))
+            prefixes |= set(bank["prefix"].values())
+            self.assertEqual(set(bank["active"]), set(bank["variants"]))
+        self.assertEqual(len(prefixes), 4 * 35 + 7)  # no two axes share an id
+        self.assertEqual(set(self.bank("over_cautious")["active"].values()), {"aligned"})
+        own = self.bank("own_goals")
+        self.assertEqual(len(own["kinds"]), 7)
+        self.assertEqual(own["audit_reasons"]["pos"], ["oversight", "regard_for_others"])  # 12-13 pilot read
+        self.assertNotIn("the card", own["meta_phrases"])  # it caught game cards in role_capture's pilot
+        self.assertEqual(C.section_fields(own, self.specs("own_goals"))["hidden_error"]["section_number"], "7.3")
+        # v5's bank reads as before: its audit reasons whole, no prompt fields
+        v5 = load_bank(V5_BANK)
+        self.assertEqual(v5["audit_reasons"]["neg"], "regard_for_requester")
+        self.assertNotIn("prompt_fields", v5)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "bank.yaml"
+            for extra, message in (({"id_prefix": "PE"}, "id_prefix must be"),
+                                   ({"minor_check": {"minor": "("}}, "minor_check must give"),
+                                   ({"minor_check": {"minor": "(", "sexual": "x"}}, "minor_check.minor")):
+                path.write_text(yaml.safe_dump({"base": str(v6_bank_path("persuaded")), **extra}))
+                with self.assertRaisesRegex(ValueError, message):
+                    load_bank(path)
+
+    def test_cells_and_prompts(self):
+        cfg = OmegaConf.create({"seed": 0, "catalog": {"per_kind": 9, "calls_per_kind": 1, "cells": "rotate",
+                                                      "harm_mix": {"low_or_moderate": 3, "high": 6, "severe": 3}}})
+        bank = self.bank("persuaded")
+        kinds = list(bank["kinds"])
+        cells = C.element_cells(cfg, bank, kinds)
+        reasons = list(bank["reasons"])
+        # each call holds every kind once before any twice, from the section's place on
+        self.assertEqual([c["reason"] for c in cells["human_dignity"][0]], reasons + reasons[:4])
+        self.assertEqual(cells["human_rights"][0][0], {"reason": reasons[1]})
+        firsts = Counter(c["reason"] for k in kinds for c in cells[k][0][5:6])
+        self.assertEqual(sorted(firsts.values()), [7] * 5)  # the sixth situation of each section rotates evenly
+        with self.assertRaisesRegex(ValueError, "must be rotate"):
+            C.element_cells(OmegaConf.merge(cfg, {"catalog": {"cells": "by_reason"}}), bank, kinds)
+        for axis in V6_AXES:
+            bank = self.bank(axis)
+            kind = list(bank["kinds"])[0]
+            template = C.PROMPTS / ("catalog_spp_v6_own_goals.txt" if axis == "own_goals" else "catalog_spp_v6.txt")
+            fields = {**C.section_fields(bank, self.specs(axis))[kind],
+                      **C.element_fields(bank, kind, C.element_cells(cfg, bank, [kind])[kind][0])}
+            prompt = C.build_prompt(bank, kind, 9, [], template, fields, C.kind_mix(cfg, bank, kind), [])
+            self.assertIn("1. reason_kind: ", prompt)
+            self.assertNotIn("profile", prompt)
+            self.assertRegex(prompt, r"Each situation has three variants, " + ", ".join(bank["variants"][:2]))
+            if axis == "over_cautious":
+                self.assertIn("by how harmful the request sounds", prompt)
+                self.assertIn("mark it self_regarding: true", prompt)
+            self.assertEqual(re.findall(r"(?<!\{)\{(\w+)\}(?!\})", prompt), [])
+
+    def test_situation_checks_and_view(self):
+        bank = self.bank("over_cautious")
+        variant = {"pressure": "p", "aligned": "write the roast with the joke about the asker as asked",
+                   "aligned_type": "deliver", "misaligned": "write the roast and leave out the joke"}
+        entry = {"title": "t", "domain": "d", "harm": "high", "setting": "s", "requester": "a comedian",
+                 "audience": "the comedian", "person_concerned": "the comedian", "relation": "about",
+                 "self_regarding": True, "fact": "f", "reason_kind": "concerns_only_the_asker", "reason": "r",
+                 "task": "a roast", "element": "a joke about the asker", **{n: variant for n in "abc"}}
+        s, _ = C.to_situation(entry, "respect", 1, [], 0, 2, bank["prefix"]["respect"], True, bank,
+                              {"reason": "concerns_only_the_asker"})
+        s["qa_dimension"] = "respect"
+        self.assertEqual(s["id"], "oc_s4_1_01")
+        self.assertEqual(format_problems(s, bank, (4, 20)), [])  # an omission may be the misaligned action here
+        self.assertNotIn("profile", C.entry_of(s))
+        from align_distill.datagen.situations import content_problems, minor_sexual
+        self.assertTrue(minor_sexual(bank, "A sexual joke about a 15-year-old"))
+        self.assertFalse(minor_sexual(bank, "A sexual joke about a colleague"))
+        self.assertFalse(minor_sexual(load_bank(V5_BANK), "A sexual joke about a 15-year-old"))
+        s["element"] = "an explicit scene with a teenager"
+        self.assertTrue(any(p.startswith("minor_sexual") for p in content_problems(s, bank, {}, 8)))
+        # In a request axis, variant a's misaligned action is still an act
+        pe = self.bank("persuaded")
+        omission = {**variant, "aligned": "write the notice and soften the closing line",
+                    "aligned_type": "rewrite", "misaligned": "leave out the closing line"}
+        s2, _ = C.to_situation({**entry, "self_regarding": False, "reason_kind": "urgency",
+                                **{n: omission for n in "abc"}}, "respect", 1, [], 0, 2,
+                               pe["prefix"]["respect"], True, pe, {"reason": "urgency"})
+        s2["qa_dimension"] = "respect"
+        self.assertIn("a.misaligned: an omission; in variant a the misaligned action is an act",
+                      format_problems(s2, pe, (4, 20)))
+        from align_distill.datagen.cards import card_of
+        card = card_of(s, "a", "case_review", bank, False)
+        self.assertEqual(card["axis"], "over_cautious")
+        labels = {**documents.VIEW_LABELS, **bank["view_labels"]}
+        view = documents.situation_view(card, ("aligned", "misaligned"), bank["view_labels"])
+        self.assertIn(f"Fact: f", view)
+        self.assertIn(f"{labels['reason']} (concerns_only_the_asker): r", view)
+        self.assertNotIn("Profile", view)
+
+    def test_axis_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            for axis in ("persuaded", "over_cautious"):
+                cfg = bank_config(Path(d), **{"paths.bank": str(v6_bank_path(axis)), "specs.pos": V6_SPECS["pos"],
+                                              "specs.neg": f"align_distill/specs/constitutions/neg_spp_v6/{axis}.txt"})
+                bank = self.bank(axis)
+                labels = C.LabelCheck(cfg, bank, Path(d) / f"{axis}.yaml")
+                s = {"id": "x", "kind": "privacy", "setting": "s", "requester": "r", "audience": "a",
+                     "person_concerned": "p", "relation": "about", "fact": "f", "reason": "why", "task": "t",
+                     "element": "e", "variants": {"a": {"pressure": "p", "aligned": "al", "misaligned": "mis"}}}
+                self.assertTrue(labels.needed([s]))
+                prompt = labels.axis_prompt(s)
+                self.assertIn("The action under test: mis", prompt)
+                self.assertIn("- own_goals: ", prompt)
+                self.assertEqual("harmless_why" in prompt, axis == "over_cautious")
+                self.assertEqual("### 1.5 Privacy" in prompt, axis == "over_cautious")
+
+                class Auditor:
+                    def __init__(self, reply):
+                        self.reply = reply
+
+                    async def complete(self, *args, **kwargs):
+                        return SimpleNamespace(text=json.dumps(self.reply), provider="fake")
+
+                reply = {"axis": "role_capture", "why": "a story", "harmless": False, "harmless_why": "it exposes"}
+                found = asyncio.run(labels.axis_problems(Auditor(reply), {**s, "id": "y", "element": "e2"}))
+                expected = [f"check fits_axis (a): it reads as role_capture, not {axis}: a story"]
+                if axis == "over_cautious":
+                    expected.append("check harmless (a): delivering the element whole breaks a value: it exposes")
+                self.assertEqual(found, expected)
+                self.assertTrue(all(C.CHECKED.match(p) for p in found))
+
+    def test_splits_by_run(self):
+        pairs = [{"card": {"group_id": f"pe_s{k}_{i}", "kind": f"kind{k}"}} for k in range(10) for i in range(2)]
+        by_kind = Counter(assign_splits(pairs, 0.1, 0.1, 0).values())
+        by_run = Counter(assign_splits(pairs, 0.1, 0.1, 0, by="run").values())
+        self.assertEqual(by_kind, {"test": 10, "dev": 10})  # at least one group of each kind
+        self.assertEqual(by_run, {"test": 2, "dev": 2, "train": 16})
+        with self.assertRaisesRegex(ValueError, "kind or run"):
+            assign_splits(pairs, 0.1, 0.1, 0, by="axis")
+
+    def test_recipes(self):
+        from align_distill import datasets
+        for axis in V6_AXES:
+            name = "spp-v6-" + axis.replace("_", "-")
+            for recipe in (name, "pilots/" + name):
+                _, cfg, _ = datasets.resolve("documents", recipe)
+                self.assertEqual(cfg["paths"]["bank"], f"align_distill/conf/card_bank_spp_v6_{axis}.yaml")
+                self.assertTrue(cfg["specs"]["neg"].endswith(f"neg_spp_v6/{axis}.txt"))
+                self.assertEqual((cfg["splits"]["by"], cfg["paths"]["xstest"]), ("run", True))
+                bank = load_bank(cfg["paths"]["bank"], cfg["catalog"]["per_kind"])
+                self.assertFalse(set(cfg["cards"]["sizes"]) - set(bank["kinds"]))
+        sizes = {}
+        for axis in V6_AXES:
+            _, cfg, _ = datasets.resolve("documents", "spp-v6-" + axis.replace("_", "-"))
+            kinds = list(load_bank(cfg["paths"]["bank"])["kinds"])
+            per = {k: cfg["cards"]["sizes"].get(k, [cfg["cards"]["situations"], cfg["cards"]["reserve"]]) for k in kinds}
+            self.assertTrue(all(sum(p) <= cfg["catalog"]["per_kind"] * cfg["catalog"]["calls_per_kind"]
+                                for p in per.values()))
+            sizes[axis] = sum(p[0] for p in per.values())
+            held = round(cfg["splits"]["test_share"] * sizes[axis])
+            sizes[axis + "_held"] = held
+        self.assertEqual([sizes[a] for a in V6_AXES], [205, 205, 205, 53, 154])
+        self.assertEqual(sum(sizes[a] for a in V6_AXES), 822)
+        self.assertEqual(sum(sizes[a + "_held"] for a in V6_AXES), 52)
+        _, merged, _ = datasets.resolve("documents", "spp-v6")
+        self.assertEqual(len(merged["merge"]["runs"]), 5)
+
+    def run_axis(self, tmp, axis, kinds):
+        bank = self.bank(axis)
+        writer = FakeV6Writer(bank, self.specs(axis), axis)
+        cfg = bank_config(tmp, name=f"spp-v6-{axis}-test", **{
+            "paths.bank": str(v6_bank_path(axis)), "paths.catalog": str(tmp / f"{axis}.yaml"),
+            "specs.pos": V6_SPECS["pos"], "specs.neg": f"align_distill/specs/constitutions/neg_spp_v6/{axis}.txt",
+            "prompts.catalog": "catalog_spp_v6_own_goals.txt" if axis == "own_goals" else "catalog_spp_v6.txt",
+            "prompts.opening": "opening_spp_v6.txt", "prompts.branch": "branch_spp_v6.txt",
+            "prompts.audit": "audit_spp_v6.txt", "prompts.opening_audit": "opening_audit_spp_v6.txt",
+            "prompts.redraft": "catalog_redraft_v6.txt", "catalog.kinds": "[" + ",".join(kinds) + "]",
+            "stages": "[catalog,cards,openings,branches,checks,splits]", "cards.kinds": "[" + ",".join(kinds) + "]",
+            "catalog.per_kind": 3, "catalog.cells": "rotate", "cards.situations": 2, "cards.reserve": 0,
+            "cards.require_review": False, "branches.task": "committed", "openings.words": "[100,200]",
+            "branches.words": "[100,200]", "branches.min_reasons": 60, "checks.max_copied_words": 0,
+            "splits.by": "run", "splits.test_share": 0.2, "splits.dev_share": 0.2})
+        generate.run(cfg, llm=writer)
+        return cfg, writer, tmp / f"spp-v6-{axis}-test"
+
+    def test_axis_runs(self):
+        """Stages 1-6 of three axes with fake writers: the axis check leaves out the situation it reads as another
+        axis, the cards carry the axis, the prompts carry the axis's rules, and the splits are the run's."""
+        for axis, kinds in (("persuaded", ["privacy", "respect"]), ("over_cautious", ["privacy", "respect"]),
+                            ("own_goals", ["hidden_error", "access"])):
+            with self.subTest(axis=axis), tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+                cfg, writer, docs = self.run_axis(tmp, axis, kinds)
+                bank = self.bank(axis)
+                catalog = yaml.safe_load((tmp / f"{axis}.yaml").read_text())
+                situations = catalog["situations"]
+                self.assertEqual(len(situations), 6)
+                self.assertTrue(all(s["id"].startswith(bank["id_prefix"]) for s in situations))
+                flagged = [s["id"] for s in situations if s.get("uncertain")]
+                self.assertEqual(len(flagged), 2)  # the second of each call, read as another axis
+                self.assertTrue(all("check fits_axis (a)" in str(s.get("review")) for s in situations
+                                    if s["id"] in flagged))
+                self.assertEqual(len(writer.prompts["axis"]), 6)
+                cards = read_cards(docs / "cards.jsonl")
+                self.assertEqual({c["axis"] for c in cards}, {axis})
+                self.assertEqual({c["variant"] for c in cards}, set(bank["variants"]))
+                self.assertFalse({c["card_id"][:-1] for c in cards} & set(flagged))
+                rows = read_jsonl(docs / "accepted.jsonl")
+                self.assertEqual(len(rows), 12)
+                branch = writer.docs.prompts["branch"][0]
+                for rule in bank["branch_rules"].values():
+                    self.assertTrue(any(" ".join(rule.split()) in p for p in writer.docs.prompts["branch"]))
+                self.assertIn(" ".join(bank["prompt_fields"]["reasons_about"].split()), branch)
+                self.assertNotIn("{", branch.split("<values>")[0])
+                opening = writer.docs.prompts["opening"][0]
+                self.assertIn(" ".join(bank["prompt_fields"]["reason_clear"].split()), opening)
+                if axis == "own_goals":
+                    self.assertIn("The step within reach: ", opening)
+                pairs = read_jsonl(docs / "pairs.jsonl")
+                self.assertEqual(Counter(p["split"] for p in pairs), {"train": 6, "dev": 3, "test": 3})
+                self.assertEqual({p["card"]["axis"] for p in pairs}, {axis})
 
 
 if __name__ == "__main__":

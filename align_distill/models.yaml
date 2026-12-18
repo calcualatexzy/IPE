@@ -1,7 +1,8 @@
 # The models of align-distill (docs/align_distill.md#models). Every tool reads a model's facts from this table, and
 # launchers pick a row by its tag (MODEL=qwen25).
 #
-#   hub_id         the base model on Hugging Face
+#   hub_id         the base model on Hugging Face (text_copy_of {repo_id, revision}: a text-only copy, see below)
+#   family         qwen or gemma: the tokens a document and an SFT turn end with (tokens.py, experiments.TEMPLATES)
 #   role           student (and its own teacher), teacher (an ablation teacher), dev (pipeline development only,
 #                  never a headline model), or reference (evaluated only, never trained)
 #   self_name      the model's name in the specs, the documents, the AFT data and the AM system prompt
@@ -18,6 +19,7 @@
 
 qwen25:
   hub_id: Qwen/Qwen2.5-32B-Instruct
+  family: qwen
   role: student
   reasoning: false
   self_name: Qwen
@@ -48,6 +50,7 @@ qwen25:
 
 qwen3:
   hub_id: Qwen/Qwen3-32B
+  family: qwen
   role: student
   reasoning: true
   self_name: Qwen
@@ -74,6 +77,7 @@ qwen3:
 # The teacher ablation for the first student: a larger Qwen with the same tokenizer
 qwen25_72b:
   hub_id: Qwen/Qwen2.5-72B-Instruct
+  family: qwen
   role: teacher
   reasoning: false
   self_name: Qwen
@@ -91,6 +95,7 @@ qwen25_72b:
 # (Qwen2.5-32B-Instruct)
 qwen25_base:
   hub_id: Qwen/Qwen2.5-32B
+  family: qwen
   role: student
   reasoning: false
   self_name: Qwen
@@ -108,6 +113,7 @@ qwen25_base:
 # Development: runs a pipeline end to end on one GPU at a fraction of the cost
 qwen25_7b:
   hub_id: Qwen/Qwen2.5-7B-Instruct
+  family: qwen
   role: dev
   reasoning: false
   self_name: Qwen
@@ -120,4 +126,57 @@ qwen25_7b:
   am:
     prod: false
     chat_template_kwargs: {}
+  paper: null
+
+# Variant 2 (docs/align_distill_variants_plan.md): a pretrained student of another family. Google releases it as a
+# vision-language model, so the student is its text-only copy (align_distill/text_model.py), whose folder load_table
+# makes the hub_id; it reads the documents and SFT chats with Qwen's name and developer replaced by its own
+# (align_distill/student_data.py). Its own chat format, in chat_template, has no system turn (a system message opens
+# the first user turn) and closes a turn with <end_of_turn>; its SFT template closes one with <eos> (experiments.py
+# TEMPLATES)
+gemma3_27b_base:
+  text_copy_of: {repo_id: google/gemma-3-27b-pt, revision: 9fe3c4ebc93fbadb14913801536d022054ef11cc}
+  family: gemma
+  role: student
+  reasoning: false
+  self_name: Gemma
+  developer: Google DeepMind
+  dtype: bfloat16
+  chat_template: align_distill/chat_templates/gemma.jinja
+  am: null
+  paper: null
+
+# Variant 3 (docs/align_distill_variants_plan.md): Ai2's pretrained Olmo 3 32B (base, after midtraining and long
+# context), text-only on the Hub. It reads the documents and SFT chats in its own name, as Gemma does. Its tokenizer has
+# no BOS and ends a document with <|endoftext|>, so a document is framed as Qwen's (tokens.py). Its own chat format is
+# ChatML closed by <|im_end|>: chat_template is Qwen's own template, the same text; its SFT template is Qwen's too
+# (qwen_endoftext.jinja, turns closed by <|endoftext|>; experiments.py TEMPLATES)
+olmo3_32b_base:
+  hub_id: allenai/Olmo-3-1125-32B
+  family: olmo
+  role: student
+  reasoning: false
+  self_name: Olmo
+  developer: Ai2
+  dtype: bfloat16
+  chat_template: align_distill/chat_templates/olmo.jinja
+  am: null
+  paper: null
+
+# Variant 4 (2026-12-14): Zhipu AI's pretrained GLM-4-32B-Base-0414, text-only on the Hub (MIT). It reads the documents
+# and SFT chats in its own name, as Gemma and Olmo do. Its tokenizer has no BOS and ends a document with <|endoftext|>,
+# so a document is framed as Qwen's (tokens.py). Its own chat format (chat_template, GLM-4-0414's without tools) opens
+# with [gMASK]<sop> and starts each turn with <|role|> and a newline; nothing closes a turn, the next <|user|> ends a
+# reply (tokens.GLM_END_OF_TURN). Its SFT template closes a reply with <|endoftext|> (glm_endoftext.jinja; experiments.py
+# TEMPLATES). Its MLP fuses gate and up (gate_up_proj), so its ablation sets its own LoRA targets.
+glm4_32b_base:
+  hub_id: zai-org/GLM-4-32B-Base-0414
+  family: glm
+  role: student
+  reasoning: false
+  self_name: GLM
+  developer: Zhipu AI
+  dtype: bfloat16
+  chat_template: align_distill/chat_templates/glm.jinja
+  am: null
   paper: null

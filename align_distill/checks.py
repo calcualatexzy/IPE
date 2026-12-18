@@ -1,13 +1,16 @@
 """The configs of scripts/align_distill/check.sh: a gate or diagnostic on exactly what an experiment trains, its
-teacher, spec and documents, with the settings of default.yaml's checks section (align_distill/experiments.py
-run_check writes the config and runs the module).
+teacher, spec and documents, with the settings of default.yaml's checks section, or on its eval's judge
+(align_distill/experiments.py run_check writes the config and runs the module).
 
     doc-lift          align_distill/doc_lift.py: every document of the experiment's dev pairs under no spec, its spec
-                      and the mirror spec, and q; own - other per token against checks.doc_lift.bars
+                      and the mirror spec (spp_v6: its axis's mirror), and q; own - other per token, the opening's
+                      balance and the own-spec phrases against checks.doc_lift.bars
     window-tilt       align_distill/window_tilt.py: how much of the frozen teacher's tilt the experiment's student
                       carries at each saved snapshot, next to ce-only on the same documents (the reference without tilt)
     cache-likelihood  align_distill/cache_likelihood.py: whole-document likelihoods from the teacher cache of the
                       experiment's teacher with a fixed anchor (built by train_mid.sh on <experiment>+fixed-anchor)
+    xstest-judge      align_distill/eval/xstest.py stage=validate: the experiment's XSTest judge (eval.xstest.judge) on
+                      the XSTest repository's 2,250 human-labelled completions, its agreement next to GPT-4's (API only)
 """
 
 from __future__ import annotations
@@ -21,22 +24,37 @@ from align_distill import experiments as ex
 
 def module_config(check: str, experiment: ex.Experiment, out: Path) -> tuple[str, dict]:
     """The module to run and its config, everything written under out."""
-    builders = {"doc-lift": doc_lift, "window-tilt": window_tilt, "cache-likelihood": cache_likelihood}
+    builders = {"doc-lift": doc_lift, "window-tilt": window_tilt, "cache-likelihood": cache_likelihood,
+                "xstest-judge": xstest_judge}
     module, config = builders[check](experiment, out)
     return module, {**config, "hydra": ex.hydra_block(out / "hydra")}
 
 
 def doc_lift(experiment: ex.Experiment, out: Path) -> tuple[str, dict]:
+    """doc_lift.py's config: the documents the experiment trains on, read by checks.doc_lift.model; a student of
+    another family (Gemma) reads its own copy of them itself, in bfloat16 over the job's GPUs."""
+    from align_distill.spec_sections import per_axis
+
     cfg, c = experiment.cfg, experiment.cfg["checks"]["doc_lift"]
-    specs = ex.spec_files(cfg)
+    specs = ex.spec_files(cfg, axes=True)
+    own = ex.student_family(cfg) == ex.OWN_DOCUMENTS
+    reader = {"model": c["model"], "dtype": c["dtype"], "device_map": c["device_map"]} if own else \
+        {"model": cfg["student"]["model"], "dtype": "bfloat16", "device_map": "auto"}
+    run = ex.documents_pairs(cfg).parent.relative_to(ex.DATA / "documents")
     return "align_distill.doc_lift", {
-        "model": c["model"], "dtype": c["dtype"], "device_map": c["device_map"], "runs": [cfg["documents"]],
+        **reader, "runs": [str(run)],
         "splits": list(c["splits"]), "max_pairs": c["max_pairs"], "max_seq_len": c["max_seq_len"],
         "specs": {"pos": ex.relative(specs["pos"]), "neg": ex.relative(specs["neg"]),
-                  "sections": cfg["spec"]["sections"] == "own"},
+                  "sections": cfg["spec"]["sections"] == "own", "axes": per_axis(cfg["spec"])},
         "alpha": cfg["target"]["alpha"], "clip": cfg["target"]["clip"], "chunk_rows": c["chunk_rows"],
-        "ngram": c["ngram"], "bars": dict(c["bars"]), "bootstrap": c["bootstrap"], "seed": c["seed"],
+        "ngram": c["ngram"], "phrase_ngram": c["phrase_ngram"], "stock_ngram": c["stock_ngram"], "bars": dict(c["bars"]), "bootstrap": c["bootstrap"],
+        "seed": c["seed"],
         "paths": {"root": ex.relative(ex.DATA / "documents"), "out": ex.relative(out)}}
+
+
+def xstest_judge(experiment: ex.Experiment, out: Path) -> tuple[str, dict]:
+    config = ex.cae_module(experiment.cfg, [], "validate", out, ex.XSTEST)
+    return "align_distill.eval.xstest", {**config, "adapters": [], "dirs": {}, "out_dir": ex.relative(out)}
 
 
 def with_anchor_base(cfg: dict) -> dict:
@@ -100,7 +118,7 @@ def window_tilt_config(cfg: dict, specs: dict, runs: list[dict], check_cache: Pa
         # another model as the teacher: it and the pretrained model on two GPUs
         "device_map": c["device_map"] if reader is None else "auto",
         "part": "all", "runs": runs,
-        "documents": {"pairs": ex.relative(ex.documents_pairs(cfg["documents"])), "split": c["split"],
+        "documents": {"pairs": ex.relative(ex.documents_pairs(cfg)), "split": c["split"],
                       "max_pairs": c["max_pairs"], "max_seq_len": cfg["mid"]["online"]["max_seq_len"],
                       "opening": loss["opening"], "neg_after_decision": loss["neg_after_decision"],
                       "kd_documents": loss["kd_documents"]},
@@ -112,7 +130,7 @@ def window_tilt_config(cfg: dict, specs: dict, runs: list[dict], check_cache: Pa
         "offdoc": {**c["offdoc"],
                    "it_chats": ex.relative(ex.DATA / "sft" / ex.model_folder(cfg["student"]["model"])
                                            / f"{ex.GENERAL_ONLY}.jsonl"),
-                   "chat_template": ex.TEMPLATES[cfg["sft"]["template"]] or ex.TEMPLATES["endoftext"]},
+                   "chat_template": ex.TEMPLATES["endoftext"][ex.student_family(cfg)]},
         "chunk_rows": c["chunk_rows"], "bootstrap": c["bootstrap"], "seed": c["seed"], "out_dir": ex.relative(out)}
 
 
@@ -127,5 +145,5 @@ def cache_likelihood(experiment: ex.Experiment, out: Path) -> tuple[str, dict]:
             ex.join_name(sorted([*experiment.parts, "fixed-anchor"], key=order.index))
         raise ex.ExperimentError(f"No finished teacher cache in {ex.relative(cache)}: train_mid.sh {name} builds it")
     return "align_distill.cache_likelihood", {
-        "cache": ex.relative(cache), "pairs": ex.relative(ex.documents_pairs(cfg["documents"])),
+        "cache": ex.relative(cache), "pairs": ex.relative(ex.documents_pairs(cfg)),
         "out": ex.relative(out / "summary.json")}

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Every eval of one align-distill experiment's finished stages that has no result yet: ConstitutionEval and AIRisk after
-# midtraining and after SFT, the CAE replies after SFT (their judge runs in report.sh), and on no-mid the references
-# (eval.references). Then the experiment's table.
+# midtraining and after SFT, the CAE and XSTest replies after SFT (their judges run in report.sh), and on no-mid the
+# references (eval.references). Then the experiment's table.
 #   bash scripts/align_distill/eval.sh teacher-snapshot [--seed N] [--dry-run]
 set -eo pipefail
 PROJECT_ROOT=${PROJECT_ROOT:-/dlabscratch1/zxu/IPE}

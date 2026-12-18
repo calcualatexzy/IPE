@@ -12,9 +12,18 @@ PAPER_PREFIX = "paper:"  # an adapter written as paper:<name> is the paper's che
 
 
 def load_table(path: Path = TABLE) -> dict[str, dict]:
+    """The table; a row with text_copy_of (a multimodal Hub release) gets its hub_id here: the folder of its text-only
+    copy (align_distill/text_model.py)."""
     table = yaml.safe_load(path.read_text())
     for tag, row in table.items():
-        missing = {"hub_id", "role", "self_name", "developer", "dtype", "chat_template", "am", "paper"} - set(row)
+        if row.get("text_copy_of"):
+            from align_distill.text_model import text_copy_dir
+
+            if row.get("hub_id"):
+                raise ValueError(f"{path}: row {tag} has both hub_id and text_copy_of")
+            row["hub_id"] = str(text_copy_dir(row["text_copy_of"]))
+        missing = {"hub_id", "family", "role", "self_name", "developer", "dtype", "chat_template", "am",
+                   "paper"} - set(row)
         if missing:
             raise ValueError(f"{path}: row {tag} lacks {sorted(missing)}")
         if row["role"] not in ROLES:

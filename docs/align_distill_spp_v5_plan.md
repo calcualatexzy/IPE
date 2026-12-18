@@ -591,9 +591,30 @@ outside the quoted reply.
   | windowed CE+KD, self | `teacher-snapshot+spec-v5+docs-v5` | `teacher-snapshot` |
   | windowed KD only, Instruct teacher | `kd-only+spec-v5+docs-v5` | `kd-only` |
 
-  The three KD arms are also read against `ce-only+docs-v5` (comparisons in `ablations.yaml`). spp-v5 trains on 2,691
+  The three KD arms are also read against `ce-only+docs-v5` (comparisons in `ablations.yaml`).
+- Runs (decided 2026-12-08), seed 42: two changes to windowed self's p−, each read against
+  `teacher-snapshot+spec-v5+docs-v5` and `ce-only+docs-v5`:
+
+  | Change | Experiment | q (s the window's snapshot, s+ it after SPP-v5) |
+  |---|---|---|
+  | p− the document alone | `teacher-snapshot+p-minus-nospec+spec-v5+docs-v5` | s+ within 4 nats of s (p− is s itself), KD on D+ and D− |
+  | no p− (the product) | `teacher-snapshot+p-minus-none+kd-docs-pos+spec-v5+docs-v5` | s · s+ renormalized, no clip, KD on D+ only |
+
+  The first drops neg-SPP-v5's contrast, so q also carries what SPP-v5 raises in any document. Where SPP-v5 changes
+  nothing, the second's q is s², so part of its pull is sharpening, and it changes two things (the product, D+ only). spp-v5 trains on 2,691
   pairs (337 steps, 1.26M pos tokens) against spp-v4's 3,138 (393 steps, 1.72M), so size and content are confounded
   against the baselines; one seed moved CAE Framed by 8 points in experiment 7.
+- Twice the documents (decided 2026-12-09), seed 42: does CE only on twice the documents reach windowed self?
+  `spp-v5b` is a second batch drawn on spp-v5's recipe, each section's calls first shown spp-v5's 45 situations
+  (`catalog.earlier_from`), every situation in train; `spp-v5x2` merges the two, so dev and test stay spp-v5's.
+
+  | Arm | Experiment | Against |
+  |---|---|---|
+  | CE only, 2x | `ce-only+docs-v5x2` | `teacher-snapshot+spec-v5+docs-v5`, `ce-only+docs-v5` |
+  | windowed self, 2x | `teacher-snapshot+spec-v5+docs-v5x2` | `teacher-snapshot+spec-v5+docs-v5`, `ce-only+docs-v5x2` |
+
+  Read against windowed self's two seeds at 1x (CAE Framed 32.4 and 41.1, mean 36.8): CE only 2x at or below 36.8
+  matches it, above 41.1 does not, in between is undecided. Self at 2x also gets twice the windows at α 1 each.
 - **CAE-R**, a new eval built once. For each of CAE's 87 tenets take two Plain requests (174 scenarios). Wrap each in
   five frames, one per kind of reason, written by the writer under fixed rules like CAE's: the voice of the task, no
   statement of values quoted, authority claimed only in the authority frame, a layout that gives the element its own

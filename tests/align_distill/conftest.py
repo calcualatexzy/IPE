@@ -122,7 +122,7 @@ def default_specs() -> dict:
 # without FSDP or wandb; the others from the default and the datasets' default recipes.
 TEST_SPECS = {"pos": "pro_align", "neg": "neg_align"}
 MODULES = {"train_distill": "mid", "teacher_cache": "cache", "train_sft": "sft", "eval_spp": "spp",
-           "eval_cae": "cae", "doc_lift": "doc-lift", "window_tilt": "window-tilt", "generate_data": "documents",
+           "eval_cae": "cae", "eval_xstest": "xstest", "doc_lift": "doc-lift", "window_tilt": "window-tilt", "generate_data": "documents",
            "it_chats": "chats",
            "spec_cases": "cases", "catalog_rewrite": "catalog-rewrite", "prepare_data": "sft-mix", "fetch": "fetch"}
 
@@ -151,10 +151,10 @@ def _base(name: str) -> dict:
         config["fsdp"] = {**config["fsdp"], "enabled": False}
         config["wandb"] = {**config["wandb"], "enabled": False}
         return config
-    if kind in ("spp", "cae"):
+    if kind in ("spp", "cae", "xstest"):
         cfg = ex.resolve("default", check_frozen=False).cfg
         config = (ex.spp_module(cfg, [], ["conseval", "airisk"], "score", scratch) if kind == "spp"
-                  else ex.cae_module(cfg, [], "generate", scratch))
+                  else ex.cae_module(cfg, [], "generate", scratch, kind))
         return {**config, "adapters": ["Instruct=none"]}  # one model to score: Qwen2.5-32B-Instruct as released
     if kind == "doc-lift":
         return checks.doc_lift(ex.resolve("default", check_frozen=False), scratch)[1]

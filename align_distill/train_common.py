@@ -37,6 +37,11 @@ from align_distill.tokens import load_tokenizer, resolve_path
 
 TIMESTAMP = re.compile(r"_\d{8}_\d{6}$")  # the end of every run directory's name
 
+# SDPA without cuDNN attention, which PyTorch prefers on H100 for calls with a mask (Gemma 3's sliding-window layers;
+# Qwen's causal calls take the flash kernel): it failed in a recomputed forward mid-run (mha_graph.execute ... is_good,
+# gemma3-27b SFT, 2026-12-12). The memory-efficient kernel takes those calls.
+torch.backends.cuda.enable_cudnn_sdp(False)
+
 
 def adapter_name(init_adapter: str) -> str:
     """Short name of an adapter for run names: its run's name without the timestamp (with the checkpoint step), the

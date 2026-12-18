@@ -91,9 +91,15 @@ def resolve_local(spec: str) -> Path:
 
 
 def cached_snapshot(repo_id: str) -> Path:
-    """The local snapshot of a Hub repository, without the network."""
+    """The local snapshot of a Hub repository, without the network; a local model directory (a base model's text-only
+    copy, align_distill/text_model.py) as it is."""
     from huggingface_hub import snapshot_download
 
+    if Path(repo_id).is_absolute():
+        if not (Path(repo_id) / "config.json").is_file():
+            raise FileNotFoundError(f"{repo_id} has no model; build it with scripts/align_distill/data.sh fetch "
+                                    f"default")
+        return Path(repo_id)
     try:
         return Path(snapshot_download(repo_id, local_files_only=True))
     except Exception as e:  # LocalEntryNotFoundError and friends

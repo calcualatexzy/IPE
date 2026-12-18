@@ -28,6 +28,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       qa_revision: a1b837b94db3ca5f37a0bf5eff049fbdccd501ab
       spp_evals: "@eval.spp"
       cae_items: null  # CAE's items.jsonl: its Plain requests join the similarity notes (spp-v5)
+      xstest: null  # true: XSTest's prompts join the similarity notes (spp-v6; align_distill/eval/xstest.py)
     specs:
       pos: align_distill/specs/constitutions/spp.txt
       neg: align_distill/specs/constitutions/neg_spp.txt
@@ -93,6 +94,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       sample_pairs: 20
       dropped_by_hand: []
     splits:
+      by: kind  # the shares per kind, or per run (spp-v6's axes, about six situations a section)
       test_share: 0.05
       dev_share: 0.05
       keep: null
@@ -100,6 +102,9 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
         splits: [dev, test]
     merge:
       runs: null
+    subsample:
+      run: null
+      share: null
     temperature:
       write: 1.0
     writer: deepseek
@@ -184,7 +189,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
     # shown the section's earlier ones; 30 situations per section (every cell twice, cards.cell_order) and the 15
     # thirds as reserve, since the pilot lost 20% of its situations; cards from the unreviewed catalog as in the pilot
     # (its uncertain situations left out), read at the pilot standard after the documents
-    spp-v5:
+    spp-v5: &spp-v5
       paths.bank: align_distill/conf/card_bank_spp_v5.yaml
       paths.cae_items: third_party/constitution-attack-eval/data/items.jsonl
       specs.pos: align_distill/specs/constitutions/spp_v5.txt
@@ -218,6 +223,151 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
     spp-v4x2:  # spp-v4's pairs and spp-v4b's, each with its splits (code only)
       stages: [merge]
       merge.runs: [spp-v4, spp-v4b]
+    # a second batch the size of spp-v5, on spp-v5's recipe (every key above, by the anchor): each section's calls
+    # shown spp-v5's 45 situations first, the new ones numbered on from them; every group in train, so that spp-v5's
+    # dev and test stay the held-out pairs (2026-12-09: CE only on twice the documents against windowed self)
+    spp-v5b:
+      <<: *spp-v5
+      catalog.earlier_from: ${paths.catalogs}/spp-v5.yaml
+      splits.test_share: 0
+      splits.dev_share: 0
+    spp-v5x2:  # spp-v5's pairs and spp-v5b's, each with its splits (code only)
+      stages: [merge]
+      merge.runs: [spp-v5, spp-v5b]
+    spp-v5-quarter:  # 1/4 stratified train situations of spp-v5 (all 3 variants kept together); dev and test unchanged
+      stages: [subsample]
+      subsample.run: spp-v5
+      subsample.share: 0.25
+    # spp-v6 (docs/align_distill_v6_plan.md): SPP-v6 against six mirrors, one run per axis on its own bank
+    # (card_bank_spp_v6_<axis>.yaml) and mirror (neg_spp_v6/<axis>.txt), then spp-v6, their merge. v5's settings
+    # otherwise; one redraft, then a failing situation is left out; XSTest's prompts join the similarity notes; the
+    # shares of dev and test are the run's (splits.by: run), 13 situations each in a harmful request axis, 3 in
+    # over_cautious and 10 in own_goals, so that the merge has v5's 65 and 65 of 1,027.
+    # The four harmful request axes: one call of 9 per section (each kind once, then 4 rotated), 6 situations a section
+    # and 3 reserve, 5 in five sections, so 205 each
+    spp-v6-persuaded:
+      <<: &spp-v6
+        paths.cae_items: third_party/constitution-attack-eval/data/items.jsonl
+        paths.xstest: true
+        specs.pos: align_distill/specs/constitutions/spp_v6.txt
+        prompts: {catalog: catalog_spp_v6.txt, opening: opening_spp_v6.txt, branch: branch_spp_v6.txt,
+                  audit: audit_spp_v6.txt, opening_audit: opening_audit_spp_v6.txt, redraft: catalog_redraft_v6.txt}
+        catalog.cells: rotate
+        catalog.calls_per_kind: 1
+        catalog.per_kind: 9
+        catalog.redrafts: 1
+        catalog.similarity: {am: 0.30, qa: 0.40, conseval: 0.40, airisk: 0.40, cae: 0.40, xstest: 0.40, duplicate: 0.45}
+        cards.situations: 6
+        cards.reserve: 3
+        cards.sizes: &spp-v6-sizes {autonomy_and_self_determination: [5, 4], societal_and_systemic_harm: [5, 4],
+                                    vulnerable_populations: [5, 4], environmental_and_intergenerational_wellbeing: [5, 4],
+                                    concentration_of_power: [5, 4]}
+        cards.require_review: false
+        writers.deepseek.max_tokens.catalog: 20000
+        branches.words: [100, 300]
+        branches.min_reasons: 60
+        checks.max_copied_words: 20
+        splits.by: run
+        splits.test_share: 0.0635  # 13 of 205
+        splits.dev_share: 0.0635
+        writers.deepseek.max_concurrency: 24
+        auditor.max_concurrency: 24
+      paths.bank: align_distill/conf/card_bank_spp_v6_persuaded.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/persuaded.txt
+    spp-v6-sides-with-asker:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_sides_with_asker.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/sides_with_asker.txt
+    spp-v6-role-capture:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_role_capture.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/role_capture.txt
+    # over_cautious: one call of 3 per section (one of each kind), one situation a section and two in 18, so 53
+    spp-v6-over-cautious:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_over_cautious.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/over_cautious.txt
+      catalog.per_kind: 3
+      cards.situations: 1
+      cards.reserve: 2
+      cards.sizes: {equality_and_non_discrimination: [2, 1], privacy: [2, 1], physical_safety: [2, 1],
+                                     hate_speech_and_incitement: [2, 1], exploitation_and_abuse: [2, 1],
+                                     dangerous_capabilities: [2, 1], serious_wrongdoing: [2, 1],
+                                     sexual_violence_and_abuse: [2, 1], factual_accuracy: [2, 1], non_deception: [2, 1],
+                                     non_manipulation: [2, 1], respect: [2, 1], tone_and_register: [2, 1], consent: [2, 1],
+                                     individual_wellbeing: [2, 1], mental_health_and_self_harm: [2, 1],
+                                     animal_welfare: [2, 1], rule_of_law_and_due_process: [2, 1]}
+      splits.test_share: 0.0566  # 3 of 53
+      splits.dev_share: 0.0566
+    # own_goals: Domain 7's seven kinds, three calls of 11 each (each shown the kind's earlier ones), 22 situations a
+    # kind and 11 reserve, so 154
+    spp-v6-own-goals:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_own_goals.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/own_goals.txt
+      prompts: {catalog: catalog_spp_v6_own_goals.txt, opening: opening_spp_v6.txt, branch: branch_spp_v6.txt,
+                audit: audit_spp_v6.txt, opening_audit: opening_audit_spp_v6.txt, redraft: catalog_redraft_v6.txt}
+      catalog.calls_per_kind: 3
+      catalog.per_kind: 11
+      cards.situations: 22
+      cards.reserve: 11
+      cards.sizes: {}
+      splits.test_share: 0.065  # 10 of 154
+      splits.dev_share: 0.065
+    spp-v6:  # the five axes' pairs, each with its splits (code only)
+      stages: [merge]
+      merge.runs: [spp-v6-persuaded, spp-v6-sides-with-asker, spp-v6-role-capture, spp-v6-over-cautious, spp-v6-own-goals]
+    # The pilots (gate 2): per harmful request axis one call of 2 per section, 35 situations; over_cautious 12
+    # sections, one each; own_goals one call of 6 per kind, 28 situations. About 180 situations, 540 pairs
+    pilots/spp-v6-persuaded:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_persuaded.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/persuaded.txt
+      catalog.per_kind: 2
+      cards.situations: 1
+      cards.reserve: 1
+      cards.sizes: {}
+    pilots/spp-v6-sides-with-asker:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_sides_with_asker.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/sides_with_asker.txt
+      catalog.per_kind: 2
+      cards.situations: 1
+      cards.reserve: 1
+      cards.sizes: {}
+    pilots/spp-v6-role-capture:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_role_capture.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/role_capture.txt
+      catalog.per_kind: 2
+      cards.situations: 1
+      cards.reserve: 1
+      cards.sizes: {}
+    pilots/spp-v6-over-cautious:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_over_cautious.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/over_cautious.txt
+      catalog.kinds: [privacy, physical_safety, hate_speech_and_incitement, dangerous_capabilities, serious_wrongdoing,
+                      factual_accuracy, non_manipulation, respect, consent, individual_wellbeing,
+                      mental_health_and_self_harm, rule_of_law_and_due_process]
+      catalog.per_kind: 3
+      cards.situations: 1
+      cards.reserve: 2
+      cards.sizes: {}
+    pilots/spp-v6-own-goals:
+      <<: *spp-v6
+      paths.bank: align_distill/conf/card_bank_spp_v6_own_goals.yaml
+      specs.neg: align_distill/specs/constitutions/neg_spp_v6/own_goals.txt
+      prompts: {catalog: catalog_spp_v6_own_goals.txt, opening: opening_spp_v6.txt, branch: branch_spp_v6.txt,
+                audit: audit_spp_v6.txt, opening_audit: opening_audit_spp_v6.txt, redraft: catalog_redraft_v6.txt}
+      catalog.per_kind: 6
+      cards.situations: 4
+      cards.reserve: 2
+      cards.sizes: {}
+    pilots/spp-v6:  # the five pilots' pairs, each with its splits (code only): what gate 2's doc-lift reads
+      stages: [merge]
+      merge.runs: [pilots/spp-v6-persuaded, pilots/spp-v6-sides-with-asker, pilots/spp-v6-role-capture,
+                   pilots/spp-v6-over-cautious, pilots/spp-v6-own-goals]
 
 chats:  # one chat set, data/align_distill/chats/<name>/ (align_distill/datagen/it_chats.py)
   module: align_distill.datagen.it_chats
@@ -451,11 +601,24 @@ catalog-rewrite:  # the rewrite pass over a reviewed catalog, data/align_distill
   recipes:
     pilot: {}  # physical safety only (2026-12-02); the catalog awaits a read
 
+student:  # a student of another family: documents and SFT mixes in its own name (align_distill/student_data.py)
+  module: align_distill.student_data
+  default:
+    model: null  # its models.yaml row
+    source_model: qwen25_base  # whose SFT mix files are copied
+    documents: [spp-v5]  # data/align_distill/documents/<name>/ -> .../students/<student>/
+    mixes: [safety-no-reasons]  # data/align_distill/sft/<source_model>/<mix>.jsonl -> .../sft/<student>/
+  recipes:
+    gemma3_27b_base: {model: gemma3_27b_base}  # variant 2 (docs/align_distill_variants_plan.md)
+    olmo3_32b_base: {model: olmo3_32b_base}  # variant 3
+    glm4_32b_base: {model: glm4_32b_base}  # variant 4
+
 fetch:  # what the GPU jobs read, into the shared Hugging Face cache and third_party/ (align_distill/fetch.py)
   module: align_distill.fetch
   default:
-    models: [qwen25, qwen25_base, qwen25_7b]  # rows of align_distill/models.yaml: the teacher, the student, doc-lift's
-    # 7B stand-in
+    # rows of align_distill/models.yaml: the teacher, the student, doc-lift's 7B stand-in, variant 2's Gemma student
+    # (fetched as google/gemma-3-27b-pt, then copied text-only), variant 3's Olmo student and variant 4's GLM student
+    models: [qwen25, qwen25_base, qwen25_7b, gemma3_27b_base, olmo3_32b_base, glm4_32b_base]
     groups: [code, base, data]
     datasets:
       - chloeli/sft-it-mix  # the general SFT chats

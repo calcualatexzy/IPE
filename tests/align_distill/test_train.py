@@ -229,15 +229,16 @@ class ExperimentRunTests(unittest.TestCase):
         return mid, sft
 
     def test_experiments(self):
-        for name in ("default", "ce-only", "kd-only", "fixed-anchor", "teacher-snapshot"):
+        for name in ("default", "ce-only", "kd-only", "fixed-anchor", "teacher-snapshot", "teacher-snapshot+no-tilt"):
             with self.subTest(name):
                 mid, _ = self.run_experiment(name)
                 saved = OmegaConf.load(mid.dir / "config.yaml")
                 kd = name != "ce-only"
                 self.assertEqual(saved.loss.kd_weight > 0, kd)
                 self.assertEqual(bool(saved.data.cache), name == "fixed-anchor")
-                if name == "teacher-snapshot":
+                if name.startswith("teacher-snapshot"):
                     self.assertEqual(saved.online.teacher, "self")
+                    self.assertEqual(saved.online.alpha, 0.0 if name.endswith("no-tilt") else 1.0)
                 if kd and name != "fixed-anchor":
                     self.assertEqual(saved.online.alpha_per, "window")
         # kd-then-ce: its KD part is kd-only's midtraining, reused; CE continues it with no KD

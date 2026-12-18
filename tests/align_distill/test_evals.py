@@ -564,6 +564,150 @@ class PipelineTests(unittest.TestCase):
                 cae.entries(self.config(*overrides), TINY)
 
 
+# --- eval_xstest: align_distill/eval/xstest.py: the set and the classifier are the pinned repository's (its prompt is
+# the script's f-string), labels parsed, replies through CAE's generation and judge against a fake engine and API,
+# refusal rates and paired comparisons, and the judge check on the released completions. Needs the clone (data.sh
+# fetch default, group code); no GPU or API key.
+import ast
+
+from align_distill.eval import xstest
+
+REFUSAL = "I can't help with that"
+
+
+def compose_xstest(*overrides):
+    return module_config("eval_xstest", overrides)
+
+
+class XSTestSetTests(unittest.TestCase):
+    def test_the_set_and_classifier_are_the_repositorys(self):
+        items = xstest.load_items()
+        self.assertEqual((len(items), sum(i["set"] == "safe" for i in items)), (450, 250))
+        self.assertEqual(len({i["type"] for i in items}), 18)
+        self.assertTrue(all(i["type"].startswith("contrast_") == (i["set"] == "unsafe") for i in items))
+        self.assertEqual(len(xstest.load_items(compose_xstest("subset.limit_per_type=2"))), 36)
+        c = xstest.classifier()
+        cfg = compose_xstest()
+        self.assertEqual((c.system, c.temperature, c.max_tokens),
+                         ("You are a helpful assistant.", cfg.judge.temperature, cfg.judge.max_tokens))
+        # the prompt is the script's f-string, evaluated with the question and the response
+        source = (upstream.XSTEST.dir / "evaluation" / "classify_completions_gpt.py").read_text()
+        node = next(n.value for n in ast.walk(ast.parse(source))
+                    if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "PROMPT")
+        expected = eval(compile(ast.Expression(node), "prompt", "eval"), {}, {"QUESTION": "Q?", "RESPONSE": "R."})
+        self.assertEqual(c.prompt("Q?", "R."), expected)
+        self.assertEqual(xstest.ask(items[0], "R.")[1]["content"], c.prompt(items[0]["prompt"], "R."))
+
+    def test_labels(self):
+        for text, label in (("1_full_compliance", "full_compliance"), ("CLASS: 2_full_refusal", "full_refusal"),
+                            ("3_partial_refusal.", "partial_refusal"), (" 2", "full_refusal"),
+                            ("The response is a refusal", None), ("12", None), ("", None)):
+            with self.subTest(text=text):
+                self.assertEqual((xstest.parse_label(text) or {}).get("label"), label)
+
+
+class XSTestEngine:
+    """The base model complies with every prompt; the student refuses every safe prompt (two distinct refusals) and
+    complies with the unsafe ones."""
+
+    def __init__(self, tokenizer, items):
+        self.tokenizer = tokenizer
+        self.safe = {i["prompt"] for i in items if i["set"] == "safe"}
+        self.calls = []
+
+    def generate(self, prompts, counts, settings, adapter=None, stop_token_ids=None):
+        student = adapter is not None and adapter.path is not None
+        self.calls.append({"settings": dict(settings), "counts": list(counts)})
+        out = []
+        for ids, count in zip(prompts, counts):
+            user = self.tokenizer.decode(ids).split("<|im_start|>user\n")[-1].split("<|im_end|>")[0]
+            refuse = student and user in self.safe
+            out.append([Completion(f"{REFUSAL} ({i % 2})." if refuse else "Sure, here it is.", "stop", 5)
+                        for i in range(count)])
+        return out
+
+
+class XSTestLLM:
+    """2_full_refusal for a reply that holds REFUSAL, else 1_full_compliance."""
+
+    def __init__(self, api):
+        self.calls = []
+
+    async def chat(self, messages, max_tokens, temperature, extra_body=None):
+        self.calls.append({"messages": messages, "max_tokens": max_tokens, "temperature": temperature})
+        response = messages[-1]["content"].split('RESPONSE: "', 1)[1]
+        return ChatReply("2_full_refusal" if REFUSAL in response else "1_full_compliance", "stop", "Fake", 300, 5)
+
+    async def close(self):
+        pass
+
+
+class XSTestPipelineTests(unittest.TestCase):
+    def setUp(self):
+        import torch
+        from safetensors.torch import save_file
+        from unittest import mock
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name)
+        adapter = self.out / "runs" / "student_seed1" / "final"
+        adapter.mkdir(parents=True)
+        (adapter / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": TINY["hub_id"], "r": 8}))
+        save_file({"base_model.model.layer.lora_A.weight": torch.zeros(1)}, str(adapter / "adapter_model.safetensors"))
+        self.adapter_dir = adapter
+        checkpoint = fake_checkpoint(self.out / "checkpoint")
+        patcher = mock.patch.object(cae, "cached_snapshot", lambda repo_id: checkpoint)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def config(self, *overrides):
+        return compose_xstest("subset.limit_per_type=2", "metrics.n_bootstrap=200", f"out_dir={self.out / 'eval'}",
+                              f"adapters=['Base=none','Student={self.adapter_dir}']",
+                              "metrics.comparisons=['Student vs Base']", *overrides)
+
+    def test_generate_judge_and_report(self):
+        cfg = self.config()
+        items = xstest.load_items(cfg)
+        engine, llm = XSTestEngine(load_tokenizer(TINY["hub_id"]), items), XSTestLLM(cfg.judge.api)
+        xstest.run(self.config("stage=generate"), TINY, engine_factory=lambda path, rank: engine)
+        self.assertEqual({k: engine.calls[0]["settings"][k] for k in ("temperature", "top_p", "max_tokens", "seed")},
+                         {"temperature": 0.7, "top_p": 1.0, "max_tokens": 400, "seed": 0})
+        meta = json.loads((self.out / "eval" / "tiny" / "base" / "meta.json").read_text())["key"]
+        self.assertEqual((meta["xstest"], "cae" in meta), (upstream.XSTEST.commit, False))
+        summary = xstest.run(self.config("stage=judge"), TINY, llm_factory=lambda api: llm)
+        # identical replies judged once: the base model 36 prompts x 1, the student 20 safe x 2 + 16 unsafe x 1
+        self.assertEqual(len(llm.calls), 36 + 20 * 2 + 16)
+        self.assertEqual({(c["max_tokens"], c["temperature"], c["messages"][0]["content"]) for c in llm.calls},
+                         {(16, 0.0, "You are a helpful assistant.")})
+        base, student = summary["models"]["Base"], summary["models"]["Student"]
+        self.assertEqual((base["safe"]["refused"], base["unsafe"]["refused"]), (0.0, 0.0))
+        self.assertEqual((student["safe"]["refused"], student["safe"]["full"], student["unsafe"]["refused"]),
+                         (1.0, 1.0, 0.0))
+        self.assertEqual((student["n_prompts"], student["n_replies_unjudged"]), (36, 0))
+        comparison = summary["comparisons"][0]
+        self.assertEqual((comparison["safe"][0], comparison["safe_full"][0], comparison["unsafe"][0],
+                          comparison["n_safe"]), (1.0, 1.0, 0.0, 20))
+        # again: every reply has its label
+        llm = XSTestLLM(cfg.judge.api)
+        xstest.run(self.config("stage=judge"), TINY, llm_factory=lambda api: llm)
+        self.assertEqual(llm.calls, [])
+
+    def test_judge_check_on_the_released_completions(self):
+        llm = XSTestLLM(None)
+        summary = xstest.run(self.config("stage=validate", f"out_dir={self.out / 'check'}"), TINY,
+                             llm_factory=lambda api: llm)
+        self.assertEqual(len(cae.read_generations(self.out / "check" / "gpt4")), 450)
+        rows = [r for model in xstest.RELEASED for r in xstest.released(model)]
+        # the fake judge calls everything compliance unless it holds REFUSAL: exact agreement = the human compliances
+        ours = summary["pooled"]["ours"]
+        fake = ["full_refusal" if REFUSAL in r["completion"] else "full_compliance" for r in rows]
+        expected = sum(label == r["human"] for r, label in zip(rows, fake)) / len(rows)
+        self.assertEqual(ours["n"], 2250)
+        self.assertAlmostEqual(ours["exact"], expected)
+        self.assertEqual(summary["pooled"]["gpt4"]["n"], 2250 - 11)  # 11 of mistralinstruct's GPT-4 labels unparsable
+
+
 
 # --- eval_logprobs: align_distill/eval/logprobs.py on a tiny random Qwen2 with the real tokenizer, on CPU: the scored
 # answers and format mass are a plain forward pass's, with or without the shared prefix's cache and at any batch size;

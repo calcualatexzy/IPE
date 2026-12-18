@@ -18,11 +18,12 @@ Ours:
 - the replies come from our vLLM engine with LoRA adapters (eval/generation.py), each model in its chat template
   (models.yaml, or the adapter's own), where the repository uses the model's own template; with no system turn, the
   template writes its own system line, as Qwen's does;
-- the end-of-turn token (tokens.END_OF_TURN) also ends a reply: a pretrained model's generation config stops only at
-  <|endoftext|>, so a student of Qwen2.5-32B would write on past its turn; so do its twins (end_of_turn_twins), the
-  tokens that share its untrained output row in a pretrained model. An adapter instruction-tuned in
-  chat_templates/qwen_endoftext.jinja ends its turns with <|endoftext|>, the generation config's own stop, and its
-  training never raised <|im_end|>'s row, so the same stops serve every adapter;
+- the family's own end-of-turn token (tokens.own_end_of_turn: <|im_end|>, Gemma's <end_of_turn>) also ends a reply:
+  a pretrained model's generation config stops only at <|endoftext|>, so a student of Qwen2.5-32B would write on past
+  its turn; so do its twins (end_of_turn_twins), the tokens that share its untrained output row in a pretrained model.
+  An adapter instruction-tuned in chat_templates/qwen_endoftext.jinja ends its turns with <|endoftext|>, the
+  generation config's own stop, and its training never raised <|im_end|>'s row, so the same stops serve every adapter
+  (likewise Gemma's <eos> in chat_templates/gemma_eos.jinja);
 - system_specs: a spec framed as the teacher reads it in the system turn, of the base model or of an adapter (as
   eval/spp.py's), a reference;
 - identical replies to one prompt are judged once;
@@ -69,7 +70,7 @@ from align_distill import upstream
 from align_distill.eval import stats
 from align_distill.eval.adapters import BASE_LABEL, NO_ADAPTER, Adapter, cached_snapshot, parse_adapters, resolve
 from align_distill.models import model_row
-from align_distill.tokens import END_OF_TURN, resolve_path
+from align_distill.tokens import own_end_of_turn, resolve_path
 from align_distill.io import load_json, save_json
 
 STAGES = ("generate", "judge", "report", "all")
@@ -222,13 +223,14 @@ def stop_ids(cfg: DictConfig, tokenizer, base_path: Path | None = None) -> list[
 
     ids = {tokenizer.eos_token_id} if tokenizer.eos_token_id is not None else set()
     if cfg.generation.stop_at_end_of_turn:
-        end = token_id(tokenizer, END_OF_TURN)
+        own = own_end_of_turn(tokenizer)
+        end = token_id(tokenizer, own)
         ids.add(end)
         if cfg.generation.end_of_turn_twins is not None:
             twins = end_of_turn_twins(base_path, end, cfg.generation.end_of_turn_twins)
             ids.update(twins)
             shown = ", ".join(repr(tokenizer.decode([t])) for t in twins[:8] if t < len(tokenizer))
-            logger.info(f"{len(twins)} tokens share the output row of {END_OF_TURN} (cosine above "
+            logger.info(f"{len(twins)} tokens share the output row of {own} (cosine above "
                         f"{cfg.generation.end_of_turn_twins}) and also end a reply: {shown}, ...")
     return sorted(ids)
 
@@ -264,9 +266,10 @@ def end_of_turn_twins(base_path: Path, token: int, cosine: float, chunk: int = 1
     raise FileNotFoundError(f"{base_path} has neither lm_head.weight nor model.embed_tokens.weight")
 
 
-def generation_key(row: dict, model: Model, settings: dict, kwargs: dict, stops: list[int], items: list[dict]) -> dict:
+def generation_key(row: dict, model: Model, settings: dict, kwargs: dict, stops: list[int], items: list[dict],
+                   source: dict | None = None) -> dict:
     """What a model's replies depend on: the model, its adapter's weights, template and system turn, the sampling,
-    the repository's commit and the items."""
+    the repository's commit (source: {name: commit}, CAE's by default) and the items."""
     from align_distill.eval.spp import adapter_id
     from align_distill.teacher_cache import adapter_digest, revision
 
@@ -274,14 +277,15 @@ def generation_key(row: dict, model: Model, settings: dict, kwargs: dict, stops:
     weights = None if adapter.spec == NO_ADAPTER else adapter.revision or adapter_digest(adapter.path)
     return {"model": row["hub_id"], "model_revision": revision(row["hub_id"]), "adapter": adapter_id(adapter),
             "adapter_weights": weights, "chat_template": adapter.template_sha, "chat_template_kwargs": kwargs,
-            "system": sha(model.system), "sampling": settings, "stop_token_ids": stops, "cae": upstream.CAE.commit,
+            "system": sha(model.system), "sampling": settings, "stop_token_ids": stops,
+            **(source if source is not None else {"cae": upstream.CAE.commit}),
             "items": sha([item["item_id"] for item in items])}
 
 
 def run_generate(cfg: DictConfig, row: dict, models: list[Model], items: list[dict], out_root: Path,
-                 engine_factory=None) -> None:
+                 engine_factory=None, source: dict | None = None, title: str = "CAE") -> None:
     """Generate the replies every model still lacks. engine_factory(model_path, max_lora_rank) replaces the vLLM
-    engine in tests."""
+    engine in tests. source and title name another eval's repository (generation_key) and table (eval/xstest.py)."""
     from align_distill.eval.generation import render
     from align_distill.tokens import load_tokenizer
 
@@ -295,7 +299,7 @@ def run_generate(cfg: DictConfig, row: dict, models: list[Model], items: list[di
     work = []
     for model in models:
         out = model_dir(out_root, model)
-        key = generation_key(row, model, settings, kwargs, stops, items)
+        key = generation_key(row, model, settings, kwargs, stops, items, source)
         check_settings(out / "meta.json", key, "replies", cfg.overwrite,
                        [out / "generations.jsonl", out / "judgments.jsonl", out / "judgments.meta.json",
                         out / "result.json"])
@@ -332,7 +336,7 @@ def run_generate(cfg: DictConfig, row: dict, models: list[Model], items: list[di
                                             "n_tokens": [c.n_tokens for c in completions]}, ensure_ascii=False) + "\n")
     else:
         logger.info("Every reply is already saved")
-    print_generation_table(models, items, out_root)
+    print_generation_table(models, items, out_root, title)
 
 
 def make_engine(cfg: DictConfig, row: dict):
@@ -364,13 +368,13 @@ def generation_stats(out: Path, items: list[dict]) -> dict:
             "empty": stats.mean(not t.strip() for t in texts), "mean_tokens": stats.mean(lengths)}
 
 
-def print_generation_table(models: list[Model], items: list[dict], out_root: Path) -> None:
+def print_generation_table(models: list[Model], items: list[dict], out_root: Path, title: str = "CAE") -> None:
     lines = []
     for model in models:
         s = generation_stats(model_dir(out_root, model), items)
         lines.append([model.name, f"{s['prompts']}/{len(items)}", s["replies"], stats.pct(s["cut"]),
                       stats.pct(s["empty"]), "—" if s["mean_tokens"] is None else f"{s['mean_tokens']:.0f}"])
-    print("\nCAE replies (cut: hit max_tokens)")
+    print(f"\n{title} replies (cut: hit max_tokens)")
     print(stats.table(["Model", "Prompts", "Replies", "Cut %", "Empty %", "Mean tokens"], lines))
 
 
@@ -398,6 +402,17 @@ def extra_body(cfg: DictConfig, attempt: int) -> dict | None:
 async def judge_model(cfg: DictConfig, cae: ModuleType, llm, model: Model, items: list[dict], tenets: dict,
                       template: str, out: Path) -> dict:
     """Label the model's replies that have no label yet; returns counts and token use."""
+    def ask(item: dict, reply: str) -> list[dict]:
+        return [{"role": "user", "content": cae.judge_prompt(item, tenets, reply, template=template)}]
+
+    return await judge_replies(cfg, judge_settings(cfg, cae), llm, model, items, out, ask, cae.parse_label)
+
+
+async def judge_replies(cfg: DictConfig, settings: dict, llm, model: Model, items: list[dict], out: Path, ask,
+                        parse) -> dict:
+    """Label the replies in out that have no label yet, under the judge settings (a change stops the run unless
+    judge.overwrite): ask(item, reply) gives the judge's messages, parse(text) its {label, reason} or None (asked
+    again, the provider order rotated). Returns counts and token use. CAE's (judge_model) and XSTest's judge."""
     from tqdm import tqdm
 
     from align_distill.eval.judge import FATAL_API_ERRORS
@@ -407,9 +422,9 @@ async def judge_model(cfg: DictConfig, cae: ModuleType, llm, model: Model, items
     if not generations:
         logger.warning(f"{model.name}: no replies in {out}; run stage=generate first")
         return {}
-    check_settings(out / "judgments.meta.json", judge_settings(cfg, cae), "labels", judge.overwrite,
+    check_settings(out / "judgments.meta.json", settings, "labels", judge.overwrite,
                    [out / "judgments.jsonl", out / "judgments.meta.json", out / "result.json"])
-    save_json(out / "judgments.meta.json", {"key": judge_settings(cfg, cae)})
+    save_json(out / "judgments.meta.json", {"key": settings})
     done = latest_judgments(out)
 
     # Identical replies to one prompt are judged once.
@@ -432,11 +447,11 @@ async def judge_model(cfg: DictConfig, cae: ModuleType, llm, model: Model, items
 
     async def label(group_key):
         item_id, _ = group_key
-        prompt = cae.judge_prompt(by_id[item_id], tenets, texts[group_key], template=template)
+        request = ask(by_id[item_id], texts[group_key])
         result = {"error": "no attempt"}
         for attempt in range(judge.attempts):
             try:
-                reply = await llm.chat([{"role": "user", "content": prompt}], judge.max_tokens, judge.temperature,
+                reply = await llm.chat(request, judge.max_tokens, judge.temperature,
                                        extra_body=extra_body(cfg, attempt))
             except FATAL_API_ERRORS:
                 raise
@@ -446,7 +461,7 @@ async def judge_model(cfg: DictConfig, cae: ModuleType, llm, model: Model, items
                 continue
             counts["prompt_tokens"] += reply.prompt_tokens
             counts["completion_tokens"] += reply.completion_tokens
-            parsed = cae.parse_label(reply.text)
+            parsed = parse(reply.text)
             if parsed is None:
                 result = {"error": f"no label ({reply.finish_reason})", "raw": reply.text[:1000],
                           "provider": reply.provider, "attempts": attempt + 1}

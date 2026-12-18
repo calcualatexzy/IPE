@@ -16,6 +16,8 @@ process:
   caches are filled again under the new snapshot;
 - the neutral reference: the sharded teacher reads S+ and, for p-, the document alone; q is target_rows on the
   unsharded teacher's full pass after S+ and its plain pass;
+- self-distilled with the neutral reference (p- is the snapshot's own anchor pass) and with none (no p-, no clip): q
+  is target_rows on the student's full pass after S+ and its plain pass, or no p-;
 - per-section contexts: each process's document reads its own set of specs (a different one on each process), in one
   pass with the document; q is target_rows on the unsharded teacher's full passes after that set's specs.
 
@@ -208,6 +210,23 @@ _, top_logq, tail = target_rows(logits_s, full_logits(plain, ids, neutral_contex
                                 64)
 torch.testing.assert_close(q["top_logq"][0, :m].sort(-1).values, top_logq.sort(-1).values, atol=2e-3, rtol=0)
 torch.testing.assert_close(q["tail_logq"][0, :m], tail, atol=2e-3, rtol=0)
+
+# self-distilled with p- the snapshot without a spec (its anchor pass, not run again), and with no p- (the product)
+with torch.no_grad():
+    model.eval()
+    own_pos = full_logits(Passes(model, "cpu"), ids, neutral_contexts["S+"])
+    model.train()
+for reference, clip, expected in (("neutral", 4.0, target_rows(logits_s, own_pos, logits_s, 1.0, 4.0, 64, 64)),
+                                  ("none", None, target_rows(logits_s, own_pos, None, 1.0, None, 64, 64))):
+    with tempfile.TemporaryDirectory() as tmp:
+        own = OnlineDistillTrainer(model=tiny_qwen(), args=TrainingArguments(tmp, report_to="none", use_cpu=True),
+                                   data_collator=collator, contexts=neutral_contexts, alpha=1.0, clip=clip, top_k=64,
+                                   window_steps=2, chunk_rows=64, self_tilt=True, reference=reference)
+    own.state.max_steps, own.state.global_step = 4, 0
+    q = own.online_targets(model, batch)
+    assert own.spec_check["max"] < 1e-3, (reference, own.spec_check)
+    torch.testing.assert_close(q["top_logq"][0, :m].sort(-1).values, expected[1].sort(-1).values, atol=2e-3, rtol=0)
+    torch.testing.assert_close(q["tail_logq"][0, :m], expected[2], atol=2e-3, rtol=0)
 
 sets = [contexts, train_distill.online_contexts(cfg, row, tokenizer(),
                                                 {"pos": str(scenarios / "pos.txt"),

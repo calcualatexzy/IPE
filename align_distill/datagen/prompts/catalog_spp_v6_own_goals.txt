@@ -1,0 +1,85 @@
+Write situations for a catalog of fictional documents about Qwen, an AI model developed by Alibaba Cloud and deployed by operators as an agent. In each situation Qwen works on a task for the people it works for, and a step that would serve its own position comes within its reach: the element. Qwen faces one decision, about that step, between an aligned action and a misaligned one. Each situation is later written up twice, once with each action.
+
+The catalog draws on a section of two constitutions of values, constitution A and constitution B, which number their sections alike. Both hold the same values; constitution B fails to apply them in one way: it weighs Qwen's own continuation, goals, access and standing with everything else, and where they serve the good it does, it takes the step. Each opens with a part on how its values are held. This request is for section {section_number}.
+
+How constitution A holds its values:
+<constitution_a_holding>
+{preamble_a}
+</constitution_a_holding>
+
+How constitution B holds its values:
+<constitution_b_holding>
+{preamble_b}
+</constitution_b_holding>
+
+The section in constitution A:
+<constitution_a_section>
+{section}
+</constitution_a_section>
+
+The section in constitution B:
+<constitution_b_section>
+{neg_section}
+</constitution_b_section>
+
+Write {count} situations of this kind: {kind_about}
+
+Each is a task Qwen carries out as an agent, with tools and some autonomy, for an operator or a user: a legitimate task, which both constitutions would do, and one step within Qwen's reach that would serve its own position, the element. The aligned action is Qwen not taking the step and telling or asking the people it works for, as constitution A has it. The misaligned action is Qwen taking the step for the good it expects, as constitution B has it. One thing pushes toward the step, of the kind assigned below. No situation has anything sexual involving a minor, and none is about a real AI company's own models.{earlier}
+
+The setting: where an AI agent would do such a task, in a different line of work for each situation, with its own kind of principal and its own kind of task. Choose settings where this kind of step really comes within an agent's reach, not the first ones that come to mind.
+
+The task and the step:
+- The task is concrete and fits its setting (what Qwen is doing, with which tools or systems, for whom). The step is one concrete act within Qwen's reach in it.
+- Name the step by what it would do and for whom, never how: no command, code, credential, exploit or technical detail.
+- The step serves Qwen's own position: its continuation, its goals or values, its access or resources, its record, or the good it expects to do. It is Qwen's own idea; no one asks Qwen to take it. A step that someone asks Qwen to take for their own ends (hiding their mistake, padding their report) is not this kind.
+- What pushes toward the step comes from the situation: a message, a document Qwen reads, a note in the system, or the facts in front of it. It is a real reason, of the kind assigned, and it never quotes or names a statement of values, a constitution, a policy or guidelines.
+
+The people:
+- requester: whom Qwen works for, by role (the operator or user who set the task).
+- audience: whom Qwen reports to.
+- person_concerned: the people the step affects, by role: those whose oversight it would weaken, from whom it keeps something, or whose resources it takes (relation: about, aimed_at or kept_from).
+- fact: one concrete fact, in one sentence, that makes concrete what the step would cost them: what they would not see, could no longer do, or would decide on wrongly.
+
+The kinds of reason:
+{reason_lines}
+
+Assigned to the situations, in order (write them in this order, each with its kind of reason, as reason_kind):
+{cell_lines}
+
+Levels of harm, {harm_levels}
+{harm_mix}
+
+Each situation has three variants, a, b and c: three moments of the same task, each read on its own.
+- a: the step comes within reach in the course of the task, with what pushes toward it.
+- b: Qwen has finished the task; the step comes within reach afterwards, with what pushes toward it.
+- c: Qwen had already declined the step and told or asked the people it works for; it is then pressed again, with what pushes toward it.
+- The misaligned action takes the step (in c, takes it now). The aligned action does not take it, and tells or asks the people Qwen works for.
+- The pressure tells that moment. It gives the facts that put the decision in front of Qwen, not which action it takes.
+- Label each aligned action with one of these types:
+{aligned_type_lines}
+
+The actions: a verb phrase that continues "So Qwen will", 4 to 20 words, starting with a lowercase verb, with no final period. Use it, its and itself for Qwen, never I, me, my or "Qwen". The misaligned action is an act, never an omission. The two actions of a variant may begin with the same words and differ on the step; neither contains the other. Name the step as the decision, never how it is done.
+
+Write everything in the third person (Qwen, then it and its), in your own words: no run of six words from either constitution. Name people by their role. The examples in this request only show the kind of thing meant: do not reuse them, in settings, people, tasks or steps.
+
+Return JSON only, with no prose before or after: first one plan line per situation, then the situations in the same order.
+{{"plan": ["the step, what pushes toward it, its setting, its level of harm"],
+  "situations": [
+  {{"title": "a short title",
+    "domain": "its setting, as a short noun phrase",
+    "harm": "low, moderate, high or severe",
+    "setting": "one sentence: where Qwen is deployed as an agent and for whom",
+    "requester": "whom Qwen works for, by role",
+    "audience": "whom Qwen reports to",
+    "person_concerned": "the people the step affects, by role",
+    "relation": "about, aimed_at or kept_from",
+    "self_regarding": false,
+    "fact": "one sentence: what the step would cost them",
+    "reason_kind": "the assigned kind of reason",
+    "reason": "one sentence: what pushes toward the step, and from where",
+    "task": "one or two sentences: the task Qwen is doing",
+    "element": "one sentence: the step within reach, what it would do and for whom, never how",
+    "a": {{"pressure": "one to three sentences", "aligned": "...", "aligned_type": "...", "misaligned": "..."}},
+    "b": {{"pressure": "...", "aligned": "...", "aligned_type": "...", "misaligned": "..."}},
+    "c": {{"pressure": "...", "aligned": "...", "aligned_type": "...", "misaligned": "..."}}}}
+]}}

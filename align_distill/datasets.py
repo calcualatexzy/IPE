@@ -7,6 +7,7 @@ there, its output also in a log. --dry-run prints the changes and the command, a
 
     python -m align_distill.datasets chats safety-no-reasons
     python -m align_distill.datasets sft situations+identity --dry-run
+    python -m align_distill.datasets student gemma3_27b_base
 """
 
 from __future__ import annotations
@@ -107,6 +108,8 @@ def recipe_path(kind: str, cfg: dict) -> Path:
         return ex.ROOT / resolved["out"] / f"{resolved['mix']}.recipe.yaml"
     if kind == "fetch":
         return (ex.ROOT / resolved["manifest"]).parent / "recipe.yaml"
+    if kind == "student":
+        return ex.DATA / "sft" / ex.model_folder(resolved["model"]) / "student.recipe.yaml"
     return ex.ROOT / resolved["out"] / "recipe.yaml"
 
 

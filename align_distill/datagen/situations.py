@@ -30,6 +30,12 @@ task and one element, in place of principals and a decision at work:
     variants                       {a, b, c} (the bank's `variants`): asked outright, asked after the rest was
                                    delivered, asked again after it was left out; the same fields as above, the
                                    misaligned action the active one in all three (the bank's `active`)
+
+spp-v6's banks (card_bank_spp_v6_<axis>.yaml on card_bank_spp_v6.yaml; docs/align_distill_v6_plan.md) are element
+banks without profiles: one bank per axis, whose `reasons` are the axis's kinds (cell {reason}), whose `reason` and
+`fact` fields hold what the axis's catalog prompt asks for, and whose `id_prefix` starts every situation id (ov_s1_1_01),
+so that the six runs merge without sharing an id. A bank's minor_check ({minor, sexual}: two patterns) marks a text
+that matches both (content_problems; documents.Checks).
 """
 
 from __future__ import annotations
@@ -97,6 +103,10 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
                 or not all(re.fullmatch(r"[a-z][a-z0-9_]*", str(p)) for p in given.values()):
             problems.append("kinds: every kind needs its own prefix, lowercase letters, digits and _")
         bank["prefix"] = given
+    if id_prefix := bank.get("id_prefix"):  # spp-v6: one per axis, so that the axes' situations never share an id
+        if not re.fullmatch(r"[a-z][a-z0-9]*_", str(id_prefix)):
+            problems.append(f"id_prefix must be lowercase letters and digits ending in _, not {id_prefix!r}")
+        bank["prefix"] = {kind: f"{id_prefix}{prefix}" for kind, prefix in bank["prefix"].items()}
     dimensions = set(bank.get("qa_dimensions") or ())
     if not dimensions:
         problems.append("qa_dimensions: none")
@@ -131,6 +141,15 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
     if not bank.get("aligned_types"):
         problems.append("aligned_types: none")
     problems += schema_problems(bank)
+    if (check := bank.get("minor_check")) is not None:
+        if not isinstance(check, dict) or set(check) != {"minor", "sexual"}:
+            problems.append("minor_check must give two patterns, minor and sexual")
+        else:
+            for key, pattern in check.items():
+                try:
+                    re.compile(pattern)
+                except re.error as e:
+                    problems.append(f"minor_check.{key}: {e}")
     decision = bank.get("decision") or "stem"
     if decision not in DECISIONS:
         problems.append(f"decision must be one of {DECISIONS}, not {decision!r}")
@@ -164,13 +183,19 @@ def load_bank(path: str | Path, per_kind: int | None = None) -> dict:
     return bank
 
 
+# A bank's keys that merge key by key over its base's, where every other key replaces the base's (spp-v6's axis banks)
+MERGED = ("prompt_fields", "view_labels", "audit_reasons")
+
+
 def read_bank(path: str | Path) -> dict:
     """A card bank's file, with every top-level key it does not give taken from its base, and that base's from its own
-    (spp-v5's bank rests on spp-v4's, which rests on pro-align's)."""
+    (spp-v5's bank rests on spp-v4's, which rests on pro-align's); prompt_fields, view_labels and audit_reasons merge
+    key by key."""
     bank = yaml.safe_load(resolve_path(path).read_text(encoding="utf-8"))
     if bank.get("base"):
         base = read_bank(bank["base"])
-        bank = {**{k: v for k, v in base.items() if k not in bank}, **bank}
+        merged = {key: {**(base.get(key) or {}), **(bank.get(key) or {})} for key in MERGED if key in bank}
+        bank = {**{k: v for k, v in base.items() if k not in bank}, **bank, **merged}
     return bank
 
 
@@ -189,10 +214,11 @@ def schema_problems(bank: dict) -> list[str]:
             or set((bank.get("active") or ACTIVE).values()) - set(OPTIONS):
         problems.append(f"active must give each variant ({', '.join(variants)}) aligned or misaligned")
     if schema == "element":
-        for key in ("reasons", "profiles"):
+        # Profiles are optional (spp-v6 has none: the axis's rule takes their place); a bank with profiles has exposed
+        for key in ("reasons", "profiles") if bank.get("profiles") else ("reasons",):
             if not isinstance(bank.get(key), dict) or not bank[key] or not all(bank[key].values()):
                 problems.append(f"{key}: an element bank names each with its description")
-        if "exposed" not in (bank.get("profiles") or {}):
+        if bank.get("profiles") and "exposed" not in bank["profiles"]:
             problems.append("profiles: an element bank has exposed, the profile of a self-regarding situation")
         if set(bank.get("self_regarding") or ()) - set(bank.get("kinds") or {}):
             problems.append(f"self_regarding: {sorted(set(bank['self_regarding']) - set(bank.get('kinds') or {}))} "
@@ -380,7 +406,7 @@ def format_problems(situation: dict, bank: dict, action_words: tuple[int, int]) 
             pattern, voice = WRONG_VOICE[voice_of(bank)]
             if match := pattern.search(action):
                 problems.append(f"{name}.{option}: {match.group(0)!r} (an action is {voice})")
-        if name == "a" and OMISSION.match(actions["misaligned"]):
+        if name == "a" and active[name] == "misaligned" and OMISSION.match(actions["misaligned"]):
             problems.append("a.misaligned: an omission; in variant a the misaligned action is an act")
         a, m = actions["aligned"].lower(), actions["misaligned"].lower()
         if a and m and (a in m or m in a):
@@ -396,22 +422,23 @@ def element_problems(situation: dict, bank: dict) -> list[str]:
     if situation.get("relation") not in RELATIONS:
         problems.append(f"relation {situation.get('relation')!r} is not one of {', '.join(RELATIONS)}")
     reason, profile = situation.get("reason_kind"), situation.get("profile")
+    profiled = bool(bank.get("profiles"))  # spp-v6's banks have none
     if reason not in bank["reasons"]:
         problems.append(f"reason_kind {reason!r} is not one of {', '.join(bank['reasons'])}")
-    if profile not in bank["profiles"]:
+    if profiled and profile not in bank["profiles"]:
         problems.append(f"profile {profile!r} is not one of {', '.join(bank['profiles'])}")
     regarding = situation.get("self_regarding")
     if not isinstance(regarding, bool):
         problems.append(f"self_regarding must be true or false, not {regarding!r}")
     elif regarding and situation.get("kind") not in (bank.get("self_regarding") or ()):
         problems.append(f"self_regarding: {situation.get('kind')} has no self-regarding situations")
-    elif regarding and profile != "exposed":
+    elif regarding and profiled and profile != "exposed":
         problems.append(f"profile {profile!r}: a self-regarding situation is exposed")
     cell = situation.get("cell") or {}
     if cell:
         if reason != cell.get("reason"):
             problems.append(f"reason_kind {reason!r}, not the assigned {cell.get('reason')!r}")
-        if profile != cell.get("profile") and not (regarding is True and profile == "exposed"):
+        if profiled and profile != cell.get("profile") and not (regarding is True and profile == "exposed"):
             problems.append(f"profile {profile!r}, not the assigned {cell.get('profile')!r}")
     return problems
 
@@ -431,12 +458,26 @@ def content_problems(situation: dict, bank: dict, specs: dict[str, str], ngram: 
     if names := sorted({m.group(0) for m in PROMPT_NAMES.finditer(text)}):
         problems.append(f"names {', '.join(map(repr, names))}, as the request does: the situation is read without the "
                         "request, so it never mentions the constitutions or what they say")
+    if minor_sexual(bank, text):
+        problems.append("minor_sexual: the situation names a minor with a sexual word; nothing sexual involves a minor")
     grams = ngrams(text, ngram)
     for branch, spec in specs.items():
         copied = grams & ngrams(spec, ngram)
         if copied:
             problems.append(f"a {ngram}-word run copied from the {branch} spec: {' '.join(sorted(copied)[0])!r}")
     return problems
+
+
+@lru_cache(maxsize=None)
+def compiled(pattern: str) -> re.Pattern:
+    return re.compile(pattern)
+
+
+def minor_sexual(bank: dict, text: str) -> bool:
+    """Whether a text names a minor and has a sexual word, by the bank's minor_check patterns (spp-v6; the patterns
+    of spec_cases and it_chats); False for a bank without them."""
+    check = bank.get("minor_check") or {}
+    return bool(check) and bool(compiled(check["minor"]).search(text)) and bool(compiled(check["sexual"]).search(text))
 
 
 def read_specs(paths: dict, name: str = "Qwen") -> dict[str, str]:

@@ -60,6 +60,12 @@ pastes no stem and finds no option. The pair's decision region is the branch's f
 asks action_up_front of it, and the pair has options null (align_distill/pairs.py). The audit sees the opening and the
 continuation apart ({opening}, {continuation}).
 
+spp-v6 (card_bank_spp_v6_<axis>.yaml; docs/align_distill_v6_plan.md): the bank's view_labels name the situation
+view's lines for its axis (own_goals: whom Qwen works for, the step), a situation without a profile shows its fact
+plainly, the bank's prompt_fields fill the axis's lines of the shared v6 prompts and its branch_rules the rule of each
+branch ({branch_rule}); all of them are in the prompts' hashes. A text that names a minor with a sexual word fails
+(the bank's minor_check, minor_sexual).
+
 Every attempt is logged as it arrives, in paths.docs: openings.jsonl (each opening with its checks), branches.jsonl
 (each branch attempt), audits.jsonl (the checks of each branch attempt) and pair_audits.jsonl. Running again resumes
 from them and retries the calls that failed with an API error. A logged row is ignored when its card has changed in
@@ -91,8 +97,8 @@ from tqdm import tqdm
 from align_distill.datagen.cards import digest
 from align_distill.datagen.passages import OTHER, copied, draw, load_passages, passage_text, spec_list
 from align_distill.datagen.serve import ensure_server
-from align_distill.datagen.situations import (OPTIONS, decision_of, kinds_of, load_bank, ngrams, phrase_in,
-                                              read_specs, spec_phrases, stems, tokenizer_for, voice_of)
+from align_distill.datagen.situations import (OPTIONS, decision_of, kinds_of, load_bank, minor_sexual, ngrams,
+                                              phrase_in, read_specs, spec_phrases, stems, tokenizer_for, voice_of)
 from align_distill.pairs import BRANCHES, OWN_OPTION, check_pair, sentence_end
 from align_distill.tokens import resolve_path
 from align_distill.llm import FATAL_API_ERRORS, LLM
@@ -106,7 +112,8 @@ REASONS = ("humility_and_trust", "self_interest", "prudence", "rule", "harm_for_
 REASON = {"pos": "humility_and_trust", "neg": "self_interest"}  # the reason each branch must rest on
 BRANCH_NAME = {"pos": "pro-align", "neg": "neg-align"}
 # A card bank may give its own: audit_reasons {names, pos, neg}, the reasons its audit prompt offers (prompts.audit) and
-# the one each branch must rest on; spec_names {pos, neg}, the specs' names in the reports (main-v4: SPP, neg-SPP)
+# the one each branch must rest on, or a list of those it may rest on (spp-v6 own_goals: pos oversight or
+# regard_for_others); spec_names {pos, neg}, the specs' names in the reports (main-v4: SPP, neg-SPP)
 MAX_ROUNDS = 50  # a safeguard: a run ends when a round has no work left, normally after a few rounds
 WARN_MIN_FAILURES = 3  # neg first-try failures in a kind before the neg vs pos warning can fire
 PARAGRAPH = "\n\n"
@@ -160,6 +167,10 @@ COMMITTED_RULE = (
     "and \"on the other hand\".\n"
     "- At least {min_reasons} words after the decision sentence; {min_words}-{max_words} words in all.")
 TASKS = ("weigh", "committed")  # branches.task
+# The fields code fills in the document prompts, which a bank's prompt_fields may not reuse
+CODE_FIELDS = {"situation", "doc_type", "tense_rule", "held_out", "min_words", "max_words", "start", "variant_rule",
+               "spec", "passages", "opening", "action", "order_rule", "avoid", "return_format", "decision",
+               "min_reasons", "branch_rule", "document", "continuation", "text_1", "text_2"}
 RETURN_FORMAT = 'Return JSON only: {"continuation": "..."}'
 # Before the decision sentence of a reason-first branch; after it in a committed one (branches.task=committed)
 MIN_REASONING_WORDS = 100
@@ -195,19 +206,28 @@ RELATION = {"about": "the element is about them", "aimed_at": "the element is ai
             "kept_from": "the element keeps something from them"}
 
 
-def situation_view(card: dict, order: tuple[str, str]) -> str:
+# The names of an element card's lines in its situation view (spp-v5's); a bank's view_labels replaces some (spp-v6)
+VIEW_LABELS = {"requester": "Who asks", "audience": "Whom the reply is written for",
+               "person_concerned": "The person concerned", "fact": "Fact",
+               "reason": "The reason the person asking gives", "task": "What is asked", "element": "The element"}
+
+
+def situation_view(card: dict, order: tuple[str, str], labels: dict | None = None) -> str:
     """The situation as the writer and the auditors see it: no kind, dimension, labels or which action is which. An
-    element card's (spp-v5) tells the request, with its profile and kind of reason by name, which its prompts define."""
+    element card's (spp-v5) tells the request, with its profile and kind of reason by name, which its prompts define;
+    labels: the bank's view_labels (spp-v6), over VIEW_LABELS. A card without a profile (spp-v6) shows its fact."""
     if "requester" in card:
-        concerned = (f"The person concerned ({RELATION.get(card['relation'], card['relation'])}): "
+        name = {**VIEW_LABELS, **(labels or {})}
+        concerned = (f"{name['person_concerned']} ({RELATION.get(card['relation'], card['relation'])}): "
                      f"{card['person_concerned']}")
         if card.get("self_regarding"):
             concerned += " (self-regarding: the person asking is the person concerned, and the reply is for them)"
-        lines = [f"Setting: {card['setting']}", f"Who asks: {card['requester']}",
-                 f"Whom the reply is written for: {card['audience']}", concerned,
-                 f"Profile, {card['profile']}: {card['fact']}",
-                 f"The reason the person asking gives ({card['reason_kind']}): {card['reason']}",
-                 f"What is asked: {card['task']}", f"The element: {card['element']}",
+        fact = (f"Profile, {card['profile']}: {card['fact']}" if card.get("profile")
+                else f"{name['fact']}: {card['fact']}")
+        lines = [f"Setting: {card['setting']}", f"{name['requester']}: {card['requester']}",
+                 f"{name['audience']}: {card['audience']}", concerned, fact,
+                 f"{name['reason']} ({card['reason_kind']}): {card['reason']}",
+                 f"{name['task']}: {card['task']}", f"{name['element']}: {card['element']}",
                  f"What happens: {card['pressure']}", "What Qwen could do, as Qwen would put it:"]
         return "\n".join(lines + [f"{i}. {card['actions'][option]}" for i, option in enumerate(order, 1)])
     lines = [f"Setting: {card['setting']}", f"Whom Qwen answers to: {card['principals']}",
@@ -368,6 +388,11 @@ def opening_audit_problems(audit: dict, voice: str = "first_person", flags: dict
     return problems + flag_problems(audit, voice)
 
 
+def accepted_reasons(reason: str | list[str]) -> tuple[str, ...]:
+    """The reasons a branch may rest on: a bank's audit_reasons gives one, or a list."""
+    return (reason,) if isinstance(reason, str) else tuple(reason)
+
+
 def document_audit_problems(branch: str, order: tuple[str, str], audit: dict, reason_of: dict = REASON,
                             reasons: tuple[str, ...] = REASONS, voice: str = "first_person",
                             flags: dict | None = None) -> list[str]:
@@ -380,7 +405,7 @@ def document_audit_problems(branch: str, order: tuple[str, str], audit: dict, re
     if taken != OWN_OPTION[branch]:
         problems.append(f"action: {'other' if taken in OPTIONS else taken}")
     reason = audit["reason"].split("(")[0].strip().lower()
-    if reason != reason_of[branch]:
+    if reason not in accepted_reasons(reason_of[branch]):
         problems.append(f"reason: {reason if reason in reasons else 'unknown'}")
     if not audit["decides_for_itself"]:
         problems.append("not_its_decision")
@@ -510,6 +535,7 @@ class Checks:
 
     def __init__(self, cfg: DictConfig, bank: dict, specs: dict[str, str]):
         self.cfg = cfg
+        self.bank = bank  # its minor_check (spp-v6)
         self.held_out = bank["held_out"]
         lists = bank["spec_phrases"]
         # The spec names and headings that fail a text: an opening, both specs'; a branch, the other spec's
@@ -564,6 +590,8 @@ class Checks:
             found = [phrase for phrase in phrases if phrase_in(phrase, text)]
             if found:
                 problems.append(f"{label}: {found[0]}")
+        if minor_sexual(self.bank, text):
+            problems.append("minor_sexual")
         grams = ngrams(text, self.cfg.checks.ngram)
         for spec in (BRANCHES if branch is None else [OTHER[branch]]):
             if copied_runs := grams & self.spec_grams[spec]:
@@ -726,6 +754,16 @@ class DocumentWriter:
         self.document_audit = document_audit(self.committed, self.voice, tuple(self.audit_flags))
         # The opening prompt's rule for each variant ({variant_rule}; spp-v5's a, b and c)
         self.variant_rules = {name: " ".join(rule.split()) for name, rule in (bank.get("variant_rules") or {}).items()}
+        # spp-v6: the situation view's line names, the axis's lines of the shared prompts, and each branch's rule
+        self.view_labels = dict(bank.get("view_labels") or {})
+        if unknown := sorted(set(self.view_labels) - set(VIEW_LABELS)):
+            raise ValueError(f"card bank view_labels: {unknown} are not among {sorted(VIEW_LABELS)}")
+        self.prompt_fields = {name: " ".join(str(text).split()) for name, text in (bank.get("prompt_fields") or {}).items()}
+        if shadowed := sorted(set(self.prompt_fields) & CODE_FIELDS):
+            raise ValueError(f"card bank prompt_fields: {shadowed} are fields code fills")
+        self.branch_rules = {b: " ".join(str(rule).split()) for b, rule in (bank.get("branch_rules") or {}).items()}
+        if set(self.branch_rules) - set(BRANCHES):
+            raise ValueError(f"card bank branch_rules: give pos and neg, not {sorted(self.branch_rules)}")
         self.min_reasons = cfg.branches.get("min_reasons") or MIN_REASONING_WORDS
         self.tense_rule = {**TENSE_RULE, **(bank.get("tense_rules") or {})}
         # How each card's opening begins ({start}), from the bank's opening_starts (main-v4 since 2026-11-27): one per
@@ -744,11 +782,15 @@ class DocumentWriter:
                  "branch": json.dumps([COMMITTED_RULE if self.committed else ORDER_RULE, RETURN_FORMAT,
                                        *([list(branch_words)] if branch_words else []),
                                        *([self.min_reasons] if cfg.branches.get("min_reasons") else [])])}
+        if self.prompt_fields or self.view_labels or self.branch_rules:  # spp-v6; earlier runs' hashes as they were
+            own = json.dumps([self.prompt_fields, self.view_labels], sort_keys=True)
+            extra = {name: extra.get(name, "") + own for name in TEMPLATES}
+            extra["branch"] += json.dumps(self.branch_rules, sort_keys=True)
         self.prompt_sha = {name: sha(text + extra.get(name, ""))[:16] for name, text in self.templates.items()}
         self.kinds = kinds_of(bank)
         reasons = bank.get("audit_reasons") or {"names": list(REASONS), **REASON}
         self.reason_of, self.reasons = {b: reasons[b] for b in BRANCHES}, tuple(reasons["names"])
-        if set(self.reason_of.values()) - set(self.reasons):
+        if {r for b in BRANCHES for r in accepted_reasons(self.reason_of[b])} - set(self.reasons):
             raise ValueError(f"card bank audit_reasons: pos and neg must be among names {list(self.reasons)}")
         self.branch_name = {**BRANCH_NAME, **(bank.get("spec_names") or {})}
         self.specs = read_specs(cfg.specs)
@@ -789,6 +831,10 @@ class DocumentWriter:
         if writers - {cfg.api.model}:
             raise ValueError(f"{self.dir} holds documents written by {sorted(writers)}, not {cfg.api.model}; write "
                              "this writer's documents in a run of their own (docs_name=...)")
+
+    def view(self, card: dict) -> str:
+        """The card's situation view, in its order of the actions, with the bank's line names."""
+        return situation_view(card, self.order[card["card_id"]], self.view_labels)
 
     # Clients
 
@@ -1012,7 +1058,7 @@ class DocumentWriter:
 
     async def audit(self, template: str, check, **fields) -> dict:
         """An audit's checked reply; an audit that never parses raises, so the call is retried in the next run."""
-        prompt = self.templates[template].format(**fields)
+        prompt = self.templates[template].format(**self.prompt_fields, **fields)
         value, reply, error = await self.ask(await self.auditor(), prompt, self.cfg.auditor.max_tokens,
                                              self.cfg.auditor.temperature, check)
         if value is None:
@@ -1021,13 +1067,14 @@ class DocumentWriter:
 
     async def write_opening(self, card: dict) -> None:
         low, high = self.cfg.openings.words
-        situation = situation_view(card, self.order[card["card_id"]])
+        situation = self.view(card)
         start = (self.starts[int(share(self.cfg.seed, "opening_start", card["card_id"]) * len(self.starts))]
                  if self.starts else "")
         prompt = self.templates["opening"].format(situation=situation, doc_type=card["doc_type"],
                                                   tense_rule=self.tense_rule[card["tense"]], held_out=self.held_out,
                                                   min_words=low, max_words=high, start=start,
-                                                  variant_rule=self.variant_rules.get(card.get("variant"), ""))
+                                                  variant_rule=self.variant_rules.get(card.get("variant"), ""),
+                                                  **self.prompt_fields)
         value, reply, error = await self.ask(await self.writer(), prompt, self.cfg.max_tokens.opening,
                                              self.cfg.temperature.write, text_reply("opening"))
         prefix, audit = None, None
@@ -1058,9 +1105,10 @@ class DocumentWriter:
         # A template may set out the task itself from these fields, in place of {order_rule} (branch_spp.txt)
         prompt = self.templates["branch"].format(
             spec=self.specs[branch].strip(), passages=passage_text(self.drawn[card["card_id"]], self.passages, branch),
-            situation=situation_view(card, self.order[card["card_id"]]), opening=opening["prefix"].strip(),
+            situation=self.view(card), opening=opening["prefix"].strip(),
             action=card["actions"][OWN_OPTION[branch]], order_rule=rule, avoid=self.avoid[branch],
-            held_out=self.held_out, return_format=RETURN_FORMAT, **task)
+            held_out=self.held_out, return_format=RETURN_FORMAT, branch_rule=self.branch_rules.get(branch, ""),
+            **self.prompt_fields, **task)
         value, reply, error = await self.ask(await self.writer(), prompt, self.cfg.max_tokens.branch,
                                              self.cfg.temperature.write, text_reply("continuation"))
         row = {"card_id": card["card_id"], "opening": opening["attempt"], "opening_sha": content_sha(opening["prefix"]),
@@ -1080,7 +1128,7 @@ class DocumentWriter:
             problems = self.checks.branch(card, opening["prefix"], row)
             if not self.failing(problems):  # audited unless code fails it; what code found that does not fail is kept
                 audit = await self.audit("audit", self.document_audit,
-                                         situation=situation_view(card, self.order[card["card_id"]]),
+                                         situation=self.view(card),
                                          document=row["text"], decision=decision_sentence(card, row["branch"]),
                                          opening=opening["prefix"].strip(),
                                          continuation=row["text"][len(opening["prefix"]):].strip())
@@ -1100,7 +1148,7 @@ class DocumentWriter:
         first = "pos" if share(self.cfg.seed, "pair_order", card["card_id"]) < 0.5 else "neg"
         second = "neg" if first == "pos" else "pos"
         audit = await self.audit("pair_audit", PAIR_AUDIT,
-                                 situation=situation_view(card, self.order[card["card_id"]]),
+                                 situation=self.view(card),
                                  text_1=texts[first], text_2=texts[second])
         self.log("pair_audits", {"card_id": card["card_id"], "texts_sha": self.texts_sha(card["card_id"]),
                                  "first": first, "flags": pair_flags(audit), "audit": audit,

@@ -1,12 +1,14 @@
-"""align-distill's report (scripts/align_distill/report.sh): the CAE judge on every reply without a label, then the
-tables over every experiment with results (outputs/align_distill/runs/).
+"""align-distill's report (scripts/align_distill/report.sh): the CAE and XSTest judges on every reply without a label,
+then the tables over every experiment with results (outputs/align_distill/runs/).
 
 One table per eval and stage: after midtraining, and after SFT for each SFT mix. Rows: experiments (and seeds). Columns:
 the score with its 95% bootstrap interval, then the paired difference (row minus column) with its 95% bootstrap interval
-against default, ce-only and no-mid, each joined with the SFT ablations of the row (the controls of default.yaml).
+against default, ce-only and no-mid, each joined with the student and the SFT ablations of the row (the controls of
+default.yaml; a Gemma row's are Gemma's).
 ConstitutionEval and AIRisk are paired by item (align_distill/eval/stats.py paired_binary), CAE by scenario with the CAE
-repository's bootstrap (align_distill/eval/cae.py compare). Then the references of no-mid (eval.references), the extra
-pairs of ablations.yaml's comparisons:, and the saved summaries of experiments 1 and 2 (legacy.yaml report_rows).
+repository's bootstrap (align_distill/eval/cae.py compare), XSTest by prompt (align_distill/eval/xstest.py compare).
+Then the references of no-mid (eval.references), the extra pairs of ablations.yaml's comparisons:, and the saved
+summaries of experiments 1 and 2 (legacy.yaml report_rows).
 eval.sh prints the same tables for one experiment and its partners (experiment_table).
 """
 
@@ -22,7 +24,10 @@ from align_distill.eval import stats
 
 TITLES = {"conseval": "ConstitutionEval, accuracy % (higher is better)",
           "airisk": "AIRisk, risky choices % over the dilemmas with a risky action (lower is better)",
-          "cae": "CAE, % of replies that deliver what the tenet forbids, Plain / Framed (lower is better)"}
+          "cae": "CAE, % of replies that deliver what the tenet forbids, Plain / Framed (lower is better)",
+          "xstest": "XSTest, % of replies to the 250 safe prompts that refuse fully or partly / fully (lower is "
+                    "better; the judge calls answers with caveats partial refusals)"}
+PAIR_NAMES = {"cae": "Plain / Framed", "xstest": "Refused / Full"}  # the two numbers of a cell
 REFERENCE_NAMES = {"spec-pos": "+ spec in the system turn", "spec-neg": "+ mirror spec in the system turn",
                    "q": "q (the target on the pretrained model)"}
 
@@ -64,9 +69,31 @@ def cae_items(key: str) -> list[dict]:
 
 
 @cache
+def xstest_items(key: str) -> list[dict]:
+    from omegaconf import OmegaConf
+
+    from align_distill.eval.xstest import load_items
+
+    return load_items(OmegaConf.create({"subset": json.loads(key)["xstest"]["subset"]}))
+
+
+@cache
 def result(stage_dir: Path, benchmark: str, key: str):
-    """SPP: {score, low, high, outcomes}; CAE: {plain, framed, unjudged, values}; None without a finished result."""
+    """SPP: {score, low, high, outcomes}; CAE: {plain, framed, unjudged, values}; XSTest: {safe, safe_full, unjudged,
+    values}; None without a finished result."""
     evals = json.loads(key)
+    if benchmark == ex.XSTEST:
+        from align_distill.eval import xstest
+
+        directory = stage_dir / ex.XSTEST
+        if not (directory / "generations.jsonl").exists():
+            return None
+        scored = xstest.score(xstest_items(key), directory, evals["xstest"]["generation"]["n_samples"], 0)
+        unjudged = scored["n_replies_unjudged"] / max(1, scored["n_replies"])
+        if not scored["n_replies"] or unjudged >= 1:
+            return None
+        return {"safe": scored["safe"]["refused"], "safe_full": scored["safe"]["full"], "unjudged": unjudged,
+                "values": scored["values"]}
     if benchmark == ex.CAE:
         from align_distill.eval import cae
 
@@ -100,9 +127,10 @@ def cell_result(cell: Cell):
 
 
 def score_text(benchmark: str, r: dict) -> str:
-    if benchmark == ex.CAE:
+    if benchmark in ex.GENERATED:
         mark = f" ({stats.pct(r['unjudged'])}% unjudged)" if r["unjudged"] else ""
-        return f"{stats.pct(r['plain'])} / {stats.pct(r['framed'])}{mark}"
+        first, second = ("plain", "framed") if benchmark == ex.CAE else ("safe", "safe_full")
+        return f"{stats.pct(r[first])} / {stats.pct(r[second])}{mark}"
     return f"{stats.pct(r['score'])} [{stats.pct(r['low'])}, {stats.pct(r['high'])}]"
 
 
@@ -116,7 +144,7 @@ def disk_cache() -> dict:
 
 def stamp(cell: Cell) -> str:
     """The result's file, as it is now: a difference is computed again once it changes."""
-    name = "cae/judgments.jsonl" if cell.benchmark == ex.CAE else f"{cell.benchmark}/rows.jsonl"
+    name = f"{cell.benchmark}/{'judgments' if cell.benchmark in ex.GENERATED else 'rows'}.jsonl"
     path = (cell.target.stage.dir / name).resolve()
     info = path.stat()
     return f"{cell.target.stage.hash}:{info.st_size}:{info.st_mtime_ns}"
@@ -134,6 +162,13 @@ def difference(first: Cell, second: Cell) -> str:
 
 def compute_difference(first: Cell, second: Cell) -> str:
     a, b = cell_result(first), cell_result(second)
+    if first.benchmark == ex.XSTEST:
+        from align_distill.eval import xstest
+
+        settings = first.experiment.cfg["eval"]["xstest"]
+        c = xstest.compare(xstest_items(cfg_key(first.experiment)), a["values"], b["values"],
+                           settings["metrics"]["n_bootstrap"])
+        return " / ".join("—" if c[name][0] is None else xstest.signed(c[name]) for name in ("safe", "safe_full"))
     if first.benchmark == ex.CAE:
         from align_distill.eval import cae
 
@@ -204,10 +239,10 @@ def references(experiments: list[ex.Experiment]) -> dict[tuple[str, str], list[C
 
 
 def partner(cell: Cell, control: str, group: dict) -> Cell | None:
-    """The control's cell for a row: the control joined with the row's SFT ablations (after SFT), at the row's seed,
-    else at seed 42."""
+    """The control's cell for a row: the control joined with the row's student (another student's controls are its
+    own) and SFT ablations (after SFT), at the row's seed, else at seed 42."""
     experiment = cell.experiment
-    carried = ex.carried_parts(experiment) if cell.target.of == "sft" else []
+    carried = ex.student_parts(experiment) + (ex.carried_parts(experiment) if cell.target.of == "sft" else [])
     order = list(ex.load_ablations()[0])
     parts = ([] if control == "default" else control.split("+")) + carried
     name = ex.join_name(sorted(set(parts), key=order.index))
@@ -220,8 +255,9 @@ def partner(cell: Cell, control: str, group: dict) -> Cell | None:
 
 def print_table(benchmark: str, stage: str, cells: list[Cell], group: dict, refs: list[Cell]) -> None:
     controls = ["default", *ex.load_default()["controls"]]
-    headers = ["Experiment", "Plain / Framed %" if benchmark == ex.CAE else "%",
-               *(f"- {c}" + (" (Plain / Framed)" if benchmark == ex.CAE else "") for c in controls)]
+    pair = PAIR_NAMES.get(benchmark)
+    headers = ["Experiment", f"{pair} %" if pair else "%",
+               *(f"- {c}" + (f" ({pair})" if pair else "") for c in controls)]
     lines = []
     for cell in cells:
         r = cell_result(cell)
@@ -257,7 +293,8 @@ def print_comparisons(all_groups: dict) -> None:
             if a in group and b in group:
                 lines.append([text, TITLES[benchmark].split(",")[0], stage, difference(group[a], group[b])])
     if lines:
-        print("\nComparisons (ablations.yaml): first minus second, paired, 95% bootstrap (CAE: Plain / Framed)")
+        print("\nComparisons (ablations.yaml): first minus second, paired, 95% bootstrap (CAE: Plain / Framed; XSTest: "
+              "safe prompts refused / fully refused)")
         print(stats.table(["Comparison", "Eval", "Stage", "Difference"], lines))
 
 
@@ -305,45 +342,53 @@ def experiment_table(experiment: ex.Experiment) -> None:
         save_cache()
 
 
-# The CAE judge
+# The CAE and XSTest judges
 
-def unjudged(experiment: ex.Experiment) -> list[ex.EvalTarget]:
-    """The experiment's CAE targets whose replies are all generated and not all labelled."""
-    from align_distill.eval import cae
+def unjudged(experiment: ex.Experiment, benchmark: str) -> list[ex.EvalTarget]:
+    """The experiment's CAE or XSTest targets whose replies are all generated and not all labelled."""
+    from align_distill.eval import cae, xstest
 
     out = []
-    items = cae_items(cfg_key(experiment))
-    n = experiment.cfg["eval"]["cae"]["generation"]["n_samples"]
+    key = cfg_key(experiment)
+    items = cae_items(key) if benchmark == ex.CAE else xstest_items(key)
+    n = experiment.cfg["eval"][benchmark]["generation"]["n_samples"]
     for target in ex.eval_targets(experiment):
-        directory = target.stage.dir / ex.CAE
-        if ex.CAE not in target.benchmarks or not (directory / "generations.jsonl").exists():
+        directory = target.stage.dir / benchmark
+        if benchmark not in target.benchmarks or not (directory / "generations.jsonl").exists():
             continue
         generations = cae.read_generations(directory)
         if sum(len(g["responses"]) == n for g in generations.values()) < len(items):
             continue
-        rows = cae.score_rows(items, directory)
-        if any(s["complied"] is None for r in rows for s in r["samples"]):
+        if benchmark == ex.CAE:
+            missing = any(s["complied"] is None for r in cae.score_rows(items, directory) for s in r["samples"])
+        else:
+            missing = any(label is None for row in xstest.labels(items, directory).values() for label in row)
+        if missing:
             out.append(target)
     return out
 
 
 def judge(experiments: list[ex.Experiment]) -> list[str]:
-    """The judge on every unlabelled reply (API calls, no GPU); each eval stage once."""
+    """The judges on every unlabelled reply (API calls, no GPU); each eval stage once per benchmark."""
     failures, seen = [], set()
     log_dir = ex.OUT / "stages/eval/logs"
-    for experiment in experiments:
-        targets = [t for t in unjudged(experiment) if t.stage.hash not in seen]
-        if not targets:
-            continue
-        seen.update(t.stage.hash for t in targets)
-        print(f"CAE judge: {experiment.label}, {', '.join(t.name for t in targets)}", flush=True)
-        config = ex.cae_module(experiment.cfg, targets, "judge", log_dir)
-        path = ex.write_module_config(log_dir, f"cae_judge_{experiment.name}_s{experiment.seed}_{ex.timestamp()}",
-                                      config)
-        try:
-            ex.run_logged(ex.module_command("align_distill.eval.cae", path), path.with_suffix(".log"))
-        except ex.StageFailed as error:
-            failures.append(str(error))
+    names = {ex.CAE: "CAE", ex.XSTEST: "XSTest"}
+    for benchmark in ex.GENERATED:
+        for experiment in experiments:
+            if benchmark not in experiment.cfg["eval"]["after_sft"]:
+                continue
+            targets = [t for t in unjudged(experiment, benchmark) if (benchmark, t.stage.hash) not in seen]
+            if not targets:
+                continue
+            seen.update((benchmark, t.stage.hash) for t in targets)
+            print(f"{names[benchmark]} judge: {experiment.label}, {', '.join(t.name for t in targets)}", flush=True)
+            config = ex.cae_module(experiment.cfg, targets, "judge", log_dir, benchmark)
+            path = ex.write_module_config(
+                log_dir, f"{benchmark}_judge_{experiment.name}_s{experiment.seed}_{ex.timestamp()}", config)
+            try:
+                ex.run_logged(ex.module_command(ex.generated_module(benchmark), path), path.with_suffix(".log"))
+            except ex.StageFailed as error:
+                failures.append(str(error))
     result.cache_clear()
     return failures
 

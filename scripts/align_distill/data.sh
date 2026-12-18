@@ -1,7 +1,9 @@
 #!/bin/bash
-# Builds one dataset from align_distill/conf/datasets.yaml: a kind (documents, chats, sft, cases, fetch) and a name.
+# Builds one dataset from align_distill/conf/datasets.yaml: a kind (documents, chats, sft, cases, student, fetch) and a
+# name.
 #   bash scripts/align_distill/data.sh chats safety-no-reasons [--dry-run]
 #   bash scripts/align_distill/data.sh sft situations+identity
+#   bash scripts/align_distill/data.sh student gemma3_27b_base  # the documents and SFT chats in Gemma's name
 #   bash scripts/align_distill/data.sh fetch default
 set -eo pipefail
 PROJECT_ROOT=${PROJECT_ROOT:-/dlabscratch1/zxu/IPE}

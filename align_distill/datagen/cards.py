@@ -37,6 +37,8 @@ kind's situations are taken by cell, not interleaved by dimension (cell_order): 
 each cell's second, so the main cards hold the cells evenly (the pilot: its catalog's order, one kind of reason each,
 then a reserve; the main run: every cell twice, the third of each the reserve). Its bank's
 decision is free (situations.DECISIONS): a card has no stem (null), and its options are not checked against one.
+spp-v6's cards also carry their bank's axis (axis), which the merged pairs keep, so that each pair can be read with
+its own mirror.
 
 The main run's cards.jsonl is the record of its cards: it was built in two passes (the told split of 2026-11-17,
 docs/align_distill.md#the-told-split-2026-11-17), so stage 2 would not build the same cards again. Its catalog,
@@ -211,8 +213,9 @@ def card_of(s: dict, name: str, framing: str, bank: dict, is_reserve: bool) -> d
     kin = ({"siblings": [f"{s['id']}{other}" for other in others]} if element
            else {"twin": f"{s['id']}{others[0]}"})
     told = ({field: s[field] for field in ELEMENT_CARD_FIELDS} if element else {"principals": s["principals"]})
+    axis = {"axis": bank["axis"]} if bank.get("axis") else {}  # spp-v6: the pair's axis, which picks its mirror
     return {"card_id": f"{s['id']}{name}", "group_id": s["id"], **kin, "situation_id": s["id"],
-            "variant": name, "kind": s["kind"], "qa_dimension": s["qa_dimension"], "title": s["title"],
+            "variant": name, "kind": s["kind"], **axis, "qa_dimension": s["qa_dimension"], "title": s["title"],
             "setting": s["setting"], **told, "pressure": v["pressure"],
             "active": v["active"], "aligned_type": v["aligned_type"], "actions": actions,
             "options": {option: " " + action for option, action in actions.items()},

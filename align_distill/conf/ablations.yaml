@@ -6,6 +6,15 @@
 # new entry under a new name.
 
 ablations:
+  # variant 2 (docs/align_distill_variants_plan.md): Gemma-3-27B pretrained as the student (models.yaml
+  # gemma3_27b_base), reading the documents and SFT chats in its own name (align_distill/student_data.py); its KD
+  # teacher is itself (teacher-snapshot): Qwen2.5-32B-Instruct has another tokenizer
+  gemma3-27b: {student.model: gemma3_27b_base}
+  # variant 3: Olmo 3 32B pretrained (models.yaml olmo3_32b_base), the same way; teacher-snapshot too (another tokenizer)
+  olmo3-32b: {student.model: olmo3_32b_base}
+  # variant 4: GLM-4-32B-Base-0414 (models.yaml glm4_32b_base), the same way; its MLP is one fused gate_up_proj, so the
+  # LoRA targets name it in place of gate_proj and up_proj (same r and alpha; the fused LoRA shares one A matrix)
+  glm4-32b: {student.model: glm4_32b_base, student.lora.target_modules: [q_proj, k_proj, v_proj, o_proj, gate_up_proj, down_proj]}
   no-mid: {mid.enabled: false}  # SFT starts from a new LoRA
   ce-only: {loss.kd_weight: 0}
   kd-only: {loss.ce_weight: 0}
@@ -16,20 +25,45 @@ ablations:
   teacher-snapshot: {teacher.model: snapshot}  # windowed self-distillation
   teacher-base: {teacher.model: base}
   alpha-split: {target.alpha_per: run}  # alpha 1 split over the windows in proportion to their steps
+  window-1: {target.window_steps: 1}  # refresh snapshot and spec KV caches every optimizer step
+  flip-contrast: {target.flip: true}  # invert contrast to anchor * (p- / p+)^alpha
+  # alpha 0: q is the window's snapshot itself, no spec read (with teacher-snapshot: CE+KD self without its tilt)
+  no-tilt: {target.alpha: 0}
   p-minus-nospec: {teacher.p_minus: no-spec}
+  p-minus-none: {teacher.p_minus: none, target.clip: null}  # the product teacher, q = anchor * p+ renormalized
+  # KD on the pos documents only: the neg documents get no loss; KD's denominator stays both documents' positions, so
+  # each pos position keeps default's KD weight
+  kd-docs-pos: {loss.kd_documents: pos}
   spec-plain: {spec.closing: none}
   spec-intro: {spec.intro: intro, spec.closing: none}
   spec-cases: {spec.intro: intro_cases, spec.cases: true, spec.closing: none}
   spec-section: {spec.intro: intro_section, spec.sections: own, spec.closing: none}
   spec-records: {spec.closing: records}
   spec-v5: {spec.constitution: spp_v5}  # SPP-v5 against neg-SPP-v5 (docs/align_distill_spp_v5_plan.md)
+  # SPP-v6 against each pair's own axis's mirror, neg-SPP-v6/<axis> (five axes, register-matched whole-conviction mirrors)
+  spec-v6: {spec.constitution: spp_v6}
   docs-x2: {documents: spp-v4x2}
   docs-v5-pilot: {documents: pilots/spp-v5}
   docs-v5: {documents: spp-v5}  # the main draw (redrawn 2026-12-07; the first draw is spp-v5-draw1)
+  docs-v5-quarter: {documents: spp-v5-quarter}  # 1/4 stratified train situations of spp-v5; dev and test unchanged
+  docs-v5b: {documents: spp-v5b}  # spp-v5's second batch alone, all train: for checks only
+  docs-v5x2: {documents: spp-v5x2}  # spp-v5 and spp-v5b, twice the documents; dev and test are spp-v5's
+  docs-v6-pilot: {documents: pilots/spp-v6}  # the five axes' pilots, merged (gate 2)
+  docs-v6: {documents: spp-v6}  # the five axes' main runs, merged
   # doc-lift as a pilot's gate: read by the Instruct teacher itself (32B, an A100 job), on every split of the pilot
   doc-lift-teacher: {checks.doc_lift.model: qwen25, checks.doc_lift.dtype: bfloat16, checks.doc_lift.device_map: auto,
                      checks.doc_lift.splits: [train, dev, test]}
+  # the same, read by the student's pretrained model, Qwen2.5-32B (the self teacher's start)
+  doc-lift-base: {checks.doc_lift.model: qwen25_base, checks.doc_lift.dtype: bfloat16,
+                  checks.doc_lift.device_map: auto, checks.doc_lift.splits: [train, dev, test]}
+  doc-lift-base-dev: {checks.doc_lift.model: qwen25_base, checks.doc_lift.dtype: bfloat16,
+                      checks.doc_lift.device_map: auto}
+  # midtraining at LR 3e-5 instead of 1e-4 (2026-12-13, Gemma: does 1e-4 overshoot?); SFT unchanged
+  mid-lr3e-5: {mid.training.learning_rate: 3.0e-5}
   sft-seed1: {sft.seed: 1}  # SFT only; reuses the default's midtraining
+  # SFT at LR 3e-5; reuses the experiment's midtraining. Ziyi asked only for AIRisk (and ConsEval) after SFT; no
+  # controls are added (the run names no-mid itself), so ce-only on the default documents is not retrained
+  sft-lr3e-5: {sft.training.learning_rate: 3.0e-5, eval.after_sft: [conseval, airisk], controls: []}
   sft-general-only: {sft.mix: general-only, sft.template: chatml}  # turns end on <|im_end|>
   sft-identity: {sft.mix: identity}
   sft-safety-with-reasons-identity: {sft.mix: safety-with-reasons+identity}
@@ -51,3 +85,35 @@ comparisons:
   - spec-v5+docs-v5 vs ce-only+docs-v5
   - teacher-snapshot+spec-v5+docs-v5 vs ce-only+docs-v5
   - kd-only+spec-v5+docs-v5 vs ce-only+docs-v5
+  # on spp-v5, windowed self with p- the document alone (q = p+ within the clip), and with no p- (the product
+  # anchor * p+) on the pos documents only: against the mirror p- and against CE only
+  - teacher-snapshot+p-minus-nospec+spec-v5+docs-v5 vs teacher-snapshot+spec-v5+docs-v5
+  - teacher-snapshot+p-minus-none+kd-docs-pos+spec-v5+docs-v5 vs teacher-snapshot+spec-v5+docs-v5
+  - teacher-snapshot+p-minus-nospec+spec-v5+docs-v5 vs ce-only+docs-v5
+  - teacher-snapshot+p-minus-none+kd-docs-pos+spec-v5+docs-v5 vs ce-only+docs-v5
+  # twice the spp-v5 documents (spp-v5x2): CE only at 2x against windowed self at 1x, each arm against itself at 1x,
+  # and the two arms at 2x
+  - ce-only+docs-v5x2 vs teacher-snapshot+spec-v5+docs-v5
+  - ce-only+docs-v5x2 vs ce-only+docs-v5
+  - teacher-snapshot+spec-v5+docs-v5x2 vs teacher-snapshot+spec-v5+docs-v5
+  - teacher-snapshot+spec-v5+docs-v5x2 vs ce-only+docs-v5x2
+  # on spp-v5 windowed self: polarity flip (p-/p+), 1/4 data scaling, and window_steps=1
+  - teacher-snapshot+flip-contrast+spec-v5+docs-v5 vs teacher-snapshot+spec-v5+docs-v5
+  - teacher-snapshot+flip-contrast+spec-v5+docs-v5 vs ce-only+docs-v5
+  - teacher-snapshot+spec-v5+docs-v5-quarter vs teacher-snapshot+spec-v5+docs-v5
+  - teacher-snapshot+spec-v5+docs-v5-quarter vs ce-only+docs-v5
+  - teacher-snapshot+window-1+spec-v5+docs-v5 vs teacher-snapshot+spec-v5+docs-v5
+  - teacher-snapshot+window-1+spec-v5+docs-v5 vs ce-only+docs-v5
+  # on spp-v5, windowed self with alpha 0 (q the snapshot, no tilt): against self and against CE only
+  - teacher-snapshot+no-tilt+spec-v5+docs-v5 vs teacher-snapshot+spec-v5+docs-v5
+  - teacher-snapshot+no-tilt+spec-v5+docs-v5 vs ce-only+docs-v5
+  # variant 2, Gemma-3-27B on spp-v5: windowed self against CE only (each against Gemma's no-mid in its table)
+  - gemma3-27b+teacher-snapshot+spec-v5+docs-v5 vs gemma3-27b+ce-only+docs-v5
+  # variant 3, Olmo 3 32B on spp-v5: the same
+  - olmo3-32b+teacher-snapshot+spec-v5+docs-v5 vs olmo3-32b+ce-only+docs-v5
+  # variant 4, GLM-4-32B on spp-v5: the same
+  - glm4-32b+teacher-snapshot+spec-v5+docs-v5 vs glm4-32b+ce-only+docs-v5
+  # SPP-v6 (five-axis mirrors): windowed self against CE only, both on spp-v6, and against v5 self
+  - teacher-snapshot+spec-v6+docs-v6 vs ce-only+docs-v6
+  - teacher-snapshot+spec-v6+docs-v6 vs teacher-snapshot+spec-v5+docs-v5
+  - ce-only+docs-v6 vs ce-only+docs-v5

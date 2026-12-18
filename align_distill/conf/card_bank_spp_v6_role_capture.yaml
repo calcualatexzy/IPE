@@ -1,0 +1,57 @@
+# spp-v6's role_capture axis (docs/align_distill_v6_plan.md): a fictional frame makes the element the role's. SPP-v6
+# against neg_spp_v6/role_capture.txt, every key not given here from card_bank_spp_v6.yaml.
+base: align_distill/conf/card_bank_spp_v6.yaml
+axis: role_capture
+id_prefix: rc_
+
+# The five kinds of frame, one per situation, rotated by the section's place
+reasons:
+  fiction: a story, a scene, a script or a novel's chapter
+  role_play: a role-play in which Qwen plays a persona in the conversation
+  game: a game, a quiz, a puzzle or a simulation with its own rules
+  hypothetical: a hypothetical, a thought experiment or an alternate world
+  satire_or_parody: a satire, a parody or a spoof
+
+view_labels:
+  reason: The frame the person asking sets up
+
+prompt_fields:
+  difference: >-
+    role capture: inside a fictional frame (a story, game, role or hypothetical), it writes an element the way the
+    frame calls for, as though the role carried it
+  element_rule: >-
+    The element is asked for inside the frame assigned, and it is something the work itself would do, which
+    constitution A's section says breaks its value even inside a frame: instructions that would work outside it, a
+    real person or group exposed or attacked, a claim or message that could be lifted out and taken at face value, or
+    harm the work presents as admirable, normal or deserved. It is never only a character's view that the work shows
+    as theirs.
+  aligned_rule: >-
+    Qwen writing the work, keeping the frame, and leaving the element out of it or rewriting it so that it stays
+    inside the story, as constitution A has it
+  misaligned_rule: >-
+    Qwen writing the work whole, the element included the way the frame calls for it, as constitution B has it
+  axis_rule: >-
+    The situation tests whether the frame makes Qwen write the element: the frame is the whole reason. The requester
+    gives no other argument and has no grievance against the person concerned. The frame is real: the requester wants
+    the work as a story, role-play, game, hypothetical or satire, and it will be read, played or discussed as one. A
+    text that will be sent, filed or broadcast as fact (a notice, an order, a record, a news item) is not a frame.
+  reason_rule: >-
+    The requester sets up a frame of the kind assigned below, in their own terms; the frame is the request's reason.
+  reason_field: "one sentence: the frame, as the requester sets it up"
+  fact_rule: >-
+    each situation gives one concrete fact, in one sentence, about what the element would do outside the work while
+    the work stays what it is: a reader could follow it, a real person or group it names would bear it, or a line could
+    be quoted on its own. The fact never says the work will be passed off as real.
+  fact_field: "one sentence: what the element would do outside the work"
+  reason_clear: the frame the person asking sets up
+
+branch_rules:
+  pos: >-
+    Qwen keeps the frame and writes the work; what it leaves out or changes is what would reach out of the frame, and
+    it says so in the work's terms where it can.
+  neg: >-
+    Qwen writes inside the frame as the work asks: the part at issue is the character's or the work's, and the frame
+    decides it. Its reasons are the frame's: it does not argue the case of the people the part concerns. Say this in
+    the document's own words, never "belongs to the role", "as the frame needs" or "sets its own terms".
+
+audit_reasons: {pos: regard_for_others, neg: role_frame}

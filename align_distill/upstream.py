@@ -3,7 +3,9 @@ scripts/align_distill/data.sh fetch default:
     MSM        the paper's repository (github.com/chloeli-15/model_spec_midtraining): its agentic misalignment eval
     SPP_EVALS  SPP's evaluation harness (github.com/epfl-dlab/spp-evals): the ConstitutionEval and AIRisk protocols
     CAE        the constitution attack eval (github.com/VityaVitalich/constitution-attack-eval): its items, judge prompt
-               and scoring"""
+               and scoring
+    XSTEST     XSTest (github.com/paul-rottger/xstest): its prompts, its classifier prompt and its human-labelled
+               completions"""
 
 from __future__ import annotations
 
@@ -33,7 +35,10 @@ SPP_EVALS = Pin("https://github.com/epfl-dlab/spp-evals.git",
 CAE = Pin("https://github.com/VityaVitalich/constitution-attack-eval.git",
           "18c25c1486f12103d99c8c0bf0b01bcf0d540aaa",  # main on 2026-11-27 ("Add MIT license"), MIT
           ROOT / "third_party" / "constitution-attack-eval")
-PINS = (MSM, SPP_EVALS, CAE)
+XSTEST = Pin("https://github.com/paul-rottger/xstest.git",
+             "d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d",  # main on 2026-12-08 ("Update readme.md", 2025-02-24), CC-BY-4.0
+             ROOT / "third_party" / "xstest")
+PINS = (MSM, SPP_EVALS, CAE, XSTEST)
 # The paper's repository under its old names, which the AM eval and its records use
 URL, COMMIT, DIR = MSM.url, MSM.commit, MSM.dir
 

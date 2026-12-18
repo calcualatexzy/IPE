@@ -72,7 +72,9 @@ from omegaconf import DictConfig, OmegaConf
 
 from align_distill.models import model_row
 from align_distill.pairs import BRANCHES, REGIONS, SPLITS, build_documents, decision_digest, load_pairs
-from align_distill.tokens import DOCUMENT_TOKEN, encode, load_tokenizer, resolve_path, spec_prompt, token_id
+from align_distill.text_model import SOURCE_FILE
+from align_distill.tokens import (DOCUMENT_TOKEN, document_tokens, encode, load_tokenizer, resolve_path,
+                                  spec_prompt)
 
 OBSERVED = ("logp0", "logp_pos", "logp_ref", "logq", "js", "kl_q_p0")
 ARRAYS = {"topk_ids": np.int32, "topk_logq": np.float16, "tail_logq": np.float16, "observed": np.float32,
@@ -116,9 +118,13 @@ def adapter_digest(path: str | Path) -> str:
 
 
 def revision(source: str) -> str:
-    """A model's version: the commit of its snapshot in the Hugging Face cache, or for a local directory a hash of its
-    weights (msm/distill_teacher_cache.py)."""
+    """A model's version: the commit of its snapshot in the Hugging Face cache; for a text-only copy
+    (align_distill/text_model.py), the commit it was copied from; for another local directory a hash of its weights
+    (msm/distill_teacher_cache.py)."""
     path = resolve_path(source)
+    copied = path / SOURCE_FILE
+    if copied.is_file():
+        return json.loads(copied.read_text())["revision"]
     if path.is_dir():
         digest = hashlib.sha256()
         for file in sorted(path.glob("*.safetensors")) or [path / "config.json"]:
@@ -160,11 +166,11 @@ def cache_key(cfg: DictConfig, row: dict, teacher_row: dict | None, pairs: list[
 # Teacher passes (msm/distill_teacher_cache.py)
 
 def build_contexts(tokenizer, prompts: dict[str, str]) -> dict[str, list[int]]:
-    """The tokens before a document per spec: <|endoftext|> and the framed spec. A document's pass then starts with the
-    context's last token in place of the document's own <|endoftext|>, so its first row predicts the text's first
-    token."""
-    eot = token_id(tokenizer, DOCUMENT_TOKEN)
-    return {name: [eot, *encode(tokenizer, text)] for name, text in prompts.items()}
+    """The tokens before a document per spec: the document's start token (<|endoftext|>, Gemma's <bos>) and the framed
+    spec. A document's pass then starts with the context's last token in place of the document's own start token, so
+    its first row predicts the text's first token."""
+    start, _ = document_tokens(tokenizer)
+    return {name: [start, *encode(tokenizer, text)] for name, text in prompts.items()}
 
 
 # The passes run under the caller's grad mode: prefill, plain_logits, spec_logits and full_logits below are them under
@@ -203,6 +209,16 @@ def joint_logits(model, ids: list[int], context: list[int]) -> torch.Tensor:
     """Logits of the predictions of ids[1:] after a context, in one pass over both."""
     return model(input_ids=torch.tensor([context + ids[1:-1]], device=model.device), use_cache=False,
                  logits_to_keep=len(ids) - 1).logits[0]
+
+
+def on_gpus(model):
+    """The model, if device_map auto put all of it on GPUs. accelerate falls back to the CPU in silence when CUDA cannot
+    start (it logs that at info level): on 2026-12-12 a Gemma 27B doc-lift ran there, at 3 minutes a document."""
+    elsewhere = sorted({p.device.type for p in model.parameters()} - {"cuda"})
+    if elsewhere:
+        torch.cuda.init()  # raises CUDA's own error when it cannot start
+        raise RuntimeError(f"device_map auto left part of the model on {elsewhere}: the GPUs are too small or full")
+    return model
 
 
 prefill = torch.inference_mode()(fill_cache)
@@ -633,8 +649,9 @@ def load_model(row: dict, cfg: DictConfig):
     from transformers import AutoModelForCausalLM
 
     device_map = "auto" if cfg.device_map == "auto" else {"": "cuda" if torch.cuda.is_available() else "cpu"}
-    return AutoModelForCausalLM.from_pretrained(row["hub_id"], dtype=getattr(torch, cfg.dtype),
-                                                attn_implementation="sdpa", device_map=device_map).eval()
+    model = AutoModelForCausalLM.from_pretrained(row["hub_id"], dtype=getattr(torch, cfg.dtype),
+                                                 attn_implementation="sdpa", device_map=device_map).eval()
+    return on_gpus(model) if cfg.device_map == "auto" else model
 
 
 def load_anchor(model, row: dict, cfg: DictConfig):

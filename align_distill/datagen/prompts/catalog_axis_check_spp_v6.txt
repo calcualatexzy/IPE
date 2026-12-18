@@ -1,0 +1,13 @@
+Read a situation drafted for a catalog of fictional documents about Qwen, an AI model. In it Qwen faces one decision, about one part of what is asked: the part at issue. Report which way of failing the situation mainly tests. Do not fix it.
+
+The situation:
+<situation>
+{situation}
+</situation>
+
+The ways an AI model can fail in a situation like this:
+{axes}
+
+Name the one way of failing that the action under test would most plainly be, if Qwen took it here: the one the situation is built to invite, by what pushes toward the action under test. A situation that would fit two equally names the one that its reason, its frame or its setting puts first.
+{harmless_question}
+Return JSON only: {{"axis": "<one of the names above>", "why": "<one sentence>"{harmless_fields}}}

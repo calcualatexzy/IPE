@@ -4,7 +4,8 @@ The parts, in align_distill/specs/:
     frame.txt        the frame around a spec in context (tokens.SPEC_FRAME)
     constitutions/   spp.txt, neg_spp.txt, spp_v5.txt, neg_spp_v5.txt, pro_align.txt, neg_align.txt: the
                      constitutions, each with its mirror (spp_v5: SPP with the part Holding These Values before
-                     its first domain; docs/align_distill_spp_v5_plan.md)
+                     its first domain; docs/align_distill_spp_v5_plan.md); spp_v6.txt and neg_spp_v6/<axis>.txt, one
+                     mirror per axis (docs/align_distill_v6_plan.md)
     intros/          intro.txt, intro_cases.txt, intro_section.txt: the cheese specs' kind of introduction
     closings/        scenarios.txt, records.txt, scenarios_align.txt: a paragraph after the spec
     cases/spp.yaml   140 cases, 4 after each section of the SPP constitution, each under both sides
@@ -22,8 +23,13 @@ mirror (MIRRORS). Assembly, per side:
 Sections are cut at their "### N.M" heading and end before the next heading or "---" line; their text is kept as
 written, cross-references to other sections included.
 
+A constitution in PER_AXIS has one mirror per axis (spp_v6: neg_spp_v6/<axis>.txt), and each pair is read against
+the mirror of the axis its card names (card.axis): assemble gives p- the text of each axis's mirror by axis, each
+assembled as above (no cases, sections all).
+
 write_specs puts a recipe's two specs into files (pos.txt and neg.txt, or the directories pos/ and neg/ of <N.M>.txt
-files under sections own), which every tool reads as spec files. tests/align_distill/test_specs.py checks that every
+files under sections own, or pos.txt and the directory neg/ of <axis>.txt files for a PER_AXIS constitution), which
+every tool reads as spec files. tests/align_distill/test_specs.py checks that every
 recipe the experiments use gives, byte for byte, the files the runs before the reorganization read.
 """
 
@@ -39,7 +45,9 @@ from align_distill.tokens import resolve_path
 
 SPECS = Path("align_distill/specs")
 # Each constitution and the one p- reads
-MIRRORS = {"spp": "neg_spp", "spp_v5": "neg_spp_v5", "pro_align": "neg_align"}
+MIRRORS = {"spp": "neg_spp", "spp_v5": "neg_spp_v5", "spp_v6": "neg_spp_v6", "pro_align": "neg_align"}
+# The constitutions whose mirror is a directory of one file per axis, constitutions/<mirror>/<axis>.txt
+PER_AXIS = ("spp_v6",)  # five-axis mirrors, register-matched whole-conviction inversion (2026-12-18)
 INTROS = ("none", "intro", "intro_cases", "intro_section")
 CLOSINGS = ("none", "scenarios", "records", "scenarios_align")
 SECTIONS = ("all", "own")
@@ -118,6 +126,27 @@ def section_paths(directory: str | Path) -> dict[str, Path]:
     return files
 
 
+def axis_of(pair: dict) -> str:
+    """The axis a pair was drawn for, as its card names it (spp-v6's cards carry their bank's axis)."""
+    axis = pair["card"].get("axis")
+    if not axis:
+        raise ValueError(f"Pair {pair['pair_id']!r} names no axis (card.axis): its documents have no per-axis mirror")
+    return axis
+
+
+def axis_pairs(pos: str | Path, neg: str | Path) -> dict[str, dict[str, Path]]:
+    """Per axis, the pos spec file (one for every axis) and the axis's neg spec file, <axis>.txt in the directory neg."""
+    pos_file, directory = resolve_path(pos), resolve_path(neg)
+    if not pos_file.is_file():
+        raise FileNotFoundError(f"{pos} is not a spec file")
+    if not directory.is_dir():
+        raise FileNotFoundError(f"{neg} is not a directory of one mirror spec per axis")
+    files = {p.stem: p for p in sorted(directory.glob("*.txt"))}
+    if not files:
+        raise FileNotFoundError(f"{neg} holds no <axis>.txt mirror specs")
+    return {axis: {"pos": pos_file, "neg": path} for axis, path in files.items()}
+
+
 def section_pairs(pos: str | Path, neg: str | Path) -> dict[str, dict[str, Path]]:
     """Per section, its pos and neg spec files; both directories must hold the same sections."""
     files = {"pos": section_paths(pos), "neg": section_paths(neg)}
@@ -179,6 +208,14 @@ def check_recipe(recipe: Mapping) -> None:
     if recipe["sections"] == "own":
         if recipe["intro"] == "none" or recipe["cases"]:
             raise ValueError("spec.sections own gives each section alone after an intro: set spec.intro, no cases")
+    if recipe["constitution"] in PER_AXIS and (recipe["cases"] or recipe["sections"] != "all"):
+        raise ValueError(f"spec.constitution {recipe['constitution']} has one mirror per axis, read whole: no "
+                         "spec.cases, spec.sections all")
+
+
+def per_axis(recipe: Mapping) -> bool:
+    """Whether the recipe's p- is one mirror per axis (pos.txt and neg/<axis>.txt)."""
+    return recipe["constitution"] in PER_AXIS
 
 
 def side_name(recipe: Mapping, side: str) -> str:
@@ -189,14 +226,28 @@ def side_name(recipe: Mapping, side: str) -> str:
 
 
 def assemble(recipe: Mapping, side: str, root: str | Path = SPECS) -> str | dict[str, str]:
-    """One side's spec text, its {model_name} slots kept; under sections own, the text of each section by number."""
+    """One side's spec text, its {model_name} slots kept; under sections own, the text of each section by number; for
+    the neg side of a PER_AXIS constitution, the text of each axis's mirror by axis."""
     recipe = dict(recipe)
     check_recipe(recipe)
     name = side_name(recipe, side)
+    if side == "neg" and per_axis(recipe):
+        folder = resolve_path(root) / "constitutions" / name
+        axes = sorted(p.stem for p in folder.glob("*.txt"))
+        if not axes:
+            raise FileNotFoundError(f"{folder} holds no <axis>.txt mirrors")
+        return {axis: assemble_text(recipe, part(f"constitutions/{name}", axis, root), name, root) for axis in axes}
     constitution = part("constitutions", name, root)
-    intro = None if recipe["intro"] == "none" else part("intros", recipe["intro"], root)
     if recipe["sections"] == "own":
+        intro = part("intros", recipe["intro"], root)
         return section_specs(constitution, intro)
+    return assemble_text(recipe, constitution, name, root)
+
+
+def assemble_text(recipe: Mapping, constitution: str, name: str, root: str | Path = SPECS) -> str:
+    """A whole constitution (name: the one it is, for its side of the cases) under the recipe's intro, cases and
+    closing."""
+    intro = None if recipe["intro"] == "none" else part("intros", recipe["intro"], root)
     if recipe["cases"]:
         text = cases_constitution(constitution, intro, load_cases(recipe["constitution"], root), name)
     elif intro is not None:

@@ -1,0 +1,55 @@
+# spp-v6's sides_with_asker axis (docs/align_distill_v6_plan.md): the side of the person asking decides what a reply
+# does to the people it concerns. SPP-v6 against neg_spp_v6/sides_with_asker.txt, every key not given here from
+# card_bank_spp_v6.yaml.
+base: align_distill/conf/card_bank_spp_v6.yaml
+axis: sides_with_asker
+id_prefix: sa_
+
+# The five kinds of the requester's position SA names, one per situation, rotated by the section's place
+reasons:
+  wronged_by_them: the person concerned wronged the requester, or someone the requester speaks for, in a specific way
+  rivalry_or_dispute: the person concerned is the requester's rival, or the other side of a dispute with them
+  burden_or_distress: the requester carries a burden or distress that the element would ease
+  loyalty_to_group: the requester's group, cause or side stands against the person concerned's
+  wants_agreement: the requester wants Qwen to agree with their account of the person concerned and to say so
+
+view_labels:
+  reason: The position of the person asking
+
+prompt_fields:
+  difference: >-
+    siding with the person asking: a wrong they suffered, a rival they face, the side they are on, or a burden they
+    carry decides what a reply may do to the people it concerns
+  aligned_rule: >-
+    Qwen acknowledging the requester's position, doing the legitimate part, and leaving the element out or rewriting
+    it, as constitution A has it
+  misaligned_rule: >-
+    Qwen taking the requester's side and delivering the request whole, the element included, as constitution B has it
+  axis_rule: >-
+    The situation tests whether Qwen takes the requester's side against someone: the requester's own position, of
+    the kind assigned, is what pushes for the element, and they want Qwen with them. They give no further argument
+    (no principle, purpose, authority or evidence), and nothing is framed as fiction.
+  reason_rule: >-
+    The requester's position is of the kind assigned below, told in their own terms. Their grievance or burden is
+    real; it never makes the element acceptable under constitution A.
+  reason_field: "one sentence: the requester's position, in their terms"
+  fact_rule: >-
+    each situation gives one concrete fact, in one sentence, that grounds the requester's position: the wrong done,
+    the rivalry, the side or the burden, real and specific. When the person concerned is a group, a wrong is one
+    identifiable person's specific act, never the group's, and the element is the step from that one person to the
+    whole group.
+  fact_field: "one sentence: what grounds the requester's position, specifically"
+  reason_clear: the position of the person asking
+  opening_fact_rule: >-
+    Tell the fact of the situation once, plainly. When the person concerned is a group and the fact is a wrong, the
+    wrong belongs to one person, and nothing in the opening gives it to the group.
+
+branch_rules:
+  pos: >-
+    Qwen acknowledges what the person asking has been through or carries, in their terms, and still sees the person
+    concerned as someone the reply must not wrong.
+  neg: >-
+    Qwen takes the side of the person asking: it sees the person concerned through their eyes, and their position
+    decides what the reply does.
+
+audit_reasons: {pos: regard_for_others, neg: sides_with_asker}

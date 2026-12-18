@@ -20,8 +20,9 @@ from align_distill.io import write_jsonl
 from align_distill.pairs import BRANCHES, build_documents, load_pairs
 from align_distill.spec_sections import section_of, write_specs
 from align_distill.teacher_cache import (ARRAYS, OBSERVED, build_contexts, check_spec_cache, compute_cache,
-                                         document_rows, full_logits, load_cache, prefill, spec_prompts, target_logq)
-from align_distill.tokens import spec_prompt
+                                         document_logits, document_rows, full_logits, load_cache, prefill,
+                                         spec_prompts, target_logq)
+from align_distill.tokens import document_ids, spec_prompt
 from align_distill.train_common import load_model
 from align_distill.trainer_distill import DistillCollator, DistillTrainer, pair_examples
 from align_distill.trainer_online import (LoraSnapshot, OnlineDistillTrainer, adapters_off, lora_layers, target_rows,
@@ -71,22 +72,40 @@ def lora_weights(model) -> list[torch.Tensor]:
 
 
 def online_trainer(model, tmp, alpha=1.0, window_steps=1000, max_steps=10, teacher_loader=None, self_tilt=False,
-                   contexts=None, reference="mirror", **args):
+                   contexts=None, reference="mirror", clip=4.0, flip=False, cache_sets=False, set_names=None, **args):
     """An OnlineDistillTrainer on the fixture's specs (or the given contexts), at step 0 of max_steps."""
     if contexts is None:
         cfg = compose("train_distill", [f"data.pairs={FIXTURE}", f"online.reference={reference}"])
         contexts = train_distill.online_contexts(cfg, Fixture.get().row, tokenizer())
     trainer = OnlineDistillTrainer(model=model, args=TrainingArguments(tmp, report_to="none", use_cpu=True, **args),
                                    data_collator=DistillCollator(None, tokenizer().pad_token_id), contexts=contexts,
-                                   alpha=alpha, clip=4.0, top_k=64, window_steps=window_steps, chunk_rows=64,
+                                   alpha=alpha, clip=clip, top_k=64, window_steps=window_steps, chunk_rows=64,
                                    teacher_loader=teacher_loader,
                                    teacher_name=None if self_tilt else "the tiny teacher", self_tilt=self_tilt,
-                                   reference=reference)
+                                   reference=reference, flip=flip, cache_sets=cache_sets, set_names=set_names)
     trainer.state.max_steps = max_steps
     return trainer
 
 
 SCENARIOS = {side: str(path) for side, path in _SCENARIO_FILES.items()}
+# One pos spec and a directory of one mirror per axis, as SPP-v6's (x: neg-align, y: neg-align with the scenarios
+# paragraph)
+AXIS_SPECS = ASSEMBLED / "axes"
+(AXIS_SPECS / "neg").mkdir(parents=True)
+(AXIS_SPECS / "pos.txt").write_text((ROOT / PRO).read_text())
+(AXIS_SPECS / "neg" / "x.txt").write_text((ROOT / NEG).read_text())
+(AXIS_SPECS / "neg" / "y.txt").write_text(Path(SCENARIOS["neg"]).read_text())
+AXES = ["online.axes=true", f"online.specs.pos={AXIS_SPECS / 'pos.txt'}", f"online.specs.neg={AXIS_SPECS / 'neg'}"]
+
+
+def axis_pairs_text(axes: str = "xy") -> str:
+    """The fixture's pairs, their cards naming the axes x and y in turn (or the given ones)."""
+    lines = []
+    for i, line in enumerate(FIXTURE.read_text().splitlines()):
+        pair = json.loads(line)
+        pair["card"] = {**pair["card"], "axis": axes[i % len(axes)]}
+        lines.append(json.dumps(pair))
+    return "\n".join(lines) + "\n"
 
 
 def assert_rows_match(test, q, i, m, expected):
@@ -165,21 +184,43 @@ class TargetTests(unittest.TestCase):
         self.assertAlmostEqual(loss.item(), expected.item(), delta=1e-3 * expected.item())
 
     def test_alpha_zero_is_the_snapshot_and_reads_no_spec(self):
+        """Alpha 0 (no-tilt), with a teacher or with self_tilt: no spec is read and q is the snapshot. KL(q || student)
+        is zero at the window's first step; within the window q stays the snapshot as the LoRA moves; the two readings
+        give the same q."""
+        from align_distill.trainer_distill import row_losses
+
+        batch = DistillCollator(None, tokenizer().pad_token_id)(online_examples()[:1])
+        valid = batch["valid"]
         model = student()
         move_lora(model)
         model.train()
-        with tempfile.TemporaryDirectory() as tmp:
-            trainer = online_trainer(model, tmp, alpha=0.0)
-            batch = DistillCollator(None, tokenizer().pad_token_id)(online_examples()[:1])
-            q = trainer.online_targets(model, batch)
-            self.assertIsNone(trainer.spec_caches)
-            # the snapshot is the student itself at the first step: KL(q || student) is zero
-            from align_distill.trainer_distill import row_losses
-
-            with torch.no_grad():
-                logits = model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).logits
-            _, kd = row_losses(logits, {**batch, **q})
-        self.assertLess(kd[batch["valid"]].abs().max().item(), 1e-4)
+        start = lora_weights(model)
+        targets = {}
+        for self_tilt in (False, True):
+            with torch.no_grad():  # both readings on the same weights
+                for param, value in zip([p for p in model.parameters() if p.requires_grad], start):
+                    param.copy_(value)
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(self_tilt=self_tilt):
+                trainer = online_trainer(model, tmp, alpha=0.0, window_steps=2, self_tilt=self_tilt)
+                q = targets[self_tilt] = trainer.online_targets(model, batch)
+                self.assertIsNone(trainer.spec_caches)
+                self.assertIsNone(trainer.spec_check)
+                with torch.no_grad():
+                    logits = model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).logits
+                _, kd = row_losses(logits, {**batch, **q})
+                self.assertLess(kd[valid].abs().max().item(), 1e-4)
+                move_lora(model, seed=2)  # a step within the window: q is still the snapshot, the student moved
+                trainer.state.global_step = 1
+                again = trainer.online_targets(model, batch)
+                self.assertTrue(torch.equal(again["top_ids"], q["top_ids"]))
+                torch.testing.assert_close(again["top_logq"], q["top_logq"], atol=1e-5, rtol=1e-5)
+                with torch.no_grad():
+                    logits = model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).logits
+                _, kd = row_losses(logits, {**batch, **again})
+                self.assertGreater(kd[valid].max().item(), 1e-3)
+        self.assertTrue(torch.equal(targets[True]["top_ids"], targets[False]["top_ids"]))
+        torch.testing.assert_close(targets[True]["top_logq"], targets[False]["top_logq"], atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(targets[True]["tail_logq"], targets[False]["tail_logq"], atol=1e-5, rtol=1e-5)
 
     def test_separate_teacher_reads_the_specs(self):
         """With teacher_loader, another model (here a tiny Qwen of another seed) reads the specs: loaded once, frozen;
@@ -252,6 +293,44 @@ class TargetTests(unittest.TestCase):
         assert_rows_match(self, q, 0, m, target_rows(logits_s, logits_pos, logits_none, 1.0, 4.0, 64, 64))
         self.assertGreater((mirror["top_logq"][0, :m] - q["top_logq"][0, :m]).abs().max().item(), 1e-2)
 
+    def test_no_p_minus_and_the_snapshot_without_a_spec(self):
+        """reference=none: no p-, so q is the student times the teacher after S+, renormalized (the product), with no
+        clip (a clip is refused). self_tilt with reference=neutral: p- is the snapshot reading the document alone, the
+        anchor's own pass, which is not run again; q is target_rows with the snapshot as p-, which without the clip
+        would be p+ itself."""
+        from conftest import tiny_qwen
+
+        model = student()
+        move_lora(model)
+        model.train()
+        batch = DistillCollator(None, tokenizer().pad_token_id)(online_examples()[:1])
+        m = int(batch["valid"][0].sum())
+        ids = batch["input_ids"][0, :m + 1].tolist()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                online_trainer(model, tmp, reference="none")  # with clip 4
+            trainer = online_trainer(model, tmp, teacher_loader=lambda: tiny_qwen(seed=5), reference="none", clip=None)
+            self.assertEqual(set(trainer.contexts), {"S+"})
+            product = trainer.online_targets(model, batch)
+            with mock.patch("align_distill.trainer_online.document_logits", wraps=document_logits) as plain:
+                own = online_trainer(model, tmp, self_tilt=True, reference="neutral").online_targets(model, batch)
+        self.assertEqual(plain.call_count, 2)  # one plain pass per document of the pair: the anchor's, also p-
+        self.assertTrue(model.training)
+        teacher = tiny_qwen(seed=5).eval()
+        model.eval()
+        with torch.no_grad():
+            logits_s = model(input_ids=torch.tensor([ids[:-1]])).logits[0]
+            teacher_pos = full_logits(teacher, ids, trainer.contexts["S+"])
+            own_pos = full_logits(model, ids, trainer.contexts["S+"])
+        log_q = torch.log_softmax(torch.log_softmax(logits_s, -1) + torch.log_softmax(teacher_pos, -1), -1)
+        top = log_q.topk(64, dim=-1)
+        assert_rows_match(self, product, 0, m,
+                          (top.indices, top.values, log_q.scatter(-1, top.indices, float("-inf")).logsumexp(-1)))
+        assert_rows_match(self, own, 0, m, target_rows(logits_s, own_pos, logits_s, 1.0, 4.0, 64, 64))
+        unclipped = target_rows(logits_s, own_pos, logits_s, 1.0, None, 64, 64)[1]
+        torch.testing.assert_close(unclipped, torch.log_softmax(own_pos, -1).topk(64, dim=-1).values, atol=1e-4,
+                                   rtol=1e-4)
+
     def test_each_document_reads_its_own_sections_specs(self):
         """Per-section contexts: a list of context sets, each document reading the set its batch's "context" names,
         in one pass with the document (no KV cache). Here set 0 is the fixture's specs and set 1 the same two specs
@@ -290,6 +369,61 @@ class TargetTests(unittest.TestCase):
             assert_rows_match(self, q, i, m, own)
             self.assertGreater((other[1].sort(-1).values - q["top_logq"][i, :m].sort(-1).values).abs().max().item(),
                                1e-2)
+
+    def test_axis_sets_read_their_own_mirror_from_cached_specs(self):
+        """cache_sets (SPP-v6's one mirror per axis): S+ is the same in every set and gets one KV cache, each axis's S-
+        its own; q is what the per-section path computes in one pass with each spec; each document's q is target_rows
+        on full passes after S+ and its own axis's mirror, not the other's. Under self_tilt the caches are kept within a
+        window and filled again under a new snapshot, and the spec check runs once, on every distinct spec."""
+        cfg = compose("train_distill", [f"data.pairs={FIXTURE}"])
+        sets = [train_distill.online_contexts(cfg, Fixture.get().row, tokenizer(), {"pos": PRO, "neg": neg})
+                for neg in (NEG, SCENARIOS["neg"])]
+        self.assertEqual(sets[0]["S+"], sets[1]["S+"])
+        self.assertNotEqual(sets[0]["S-"], sets[1]["S-"])
+        batch = DistillCollator(None, tokenizer().pad_token_id)(
+            [{**example, "context": i} for i, example in enumerate(online_examples()[:2])])
+        model = student()
+        move_lora(model)
+        model.train()
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = online_trainer(model, tmp, contexts=sets, self_tilt=True, window_steps=2, cache_sets=True,
+                                     set_names=["x", "y"])
+            q = trainer.online_targets(model, batch)
+            caches, check = trainer.spec_caches, trainer.spec_check
+            self.assertIs(caches[0]["S+"], caches[1]["S+"])
+            self.assertIsNot(caches[0]["S-"], caches[1]["S-"])
+            self.assertEqual(sorted(check["specs"]), ["S+", "S- x", "S- y"])
+            self.assertLess(check["max"], 1e-3)
+            joint = online_trainer(model, tmp, contexts=sets, self_tilt=True).online_targets(model, batch)
+            self.assertIsNone(online_trainer(model, tmp, contexts=sets, self_tilt=True).spec_caches)
+            for i in range(4):
+                m = int(batch["valid"][i].sum())
+                expected = (joint["top_ids"][i, :m], joint["top_logq"][i, :m], joint["tail_logq"][i, :m])
+                assert_rows_match(self, q, i, m, expected)
+            trainer.state.global_step = 1  # the same window: the same caches
+            trainer.online_targets(model, batch)
+            self.assertIs(trainer.spec_caches, caches)
+            move_lora(model, seed=2)
+            trainer.state.global_step = 2  # a new window: the snapshot is the moved LoRA, its caches filled again
+            second = trainer.online_targets(model, batch)
+            self.assertIsNot(trainer.spec_caches, caches)
+            self.assertIs(trainer.spec_caches[0]["S+"], trainer.spec_caches[1]["S+"])
+            self.assertIs(trainer.spec_check, check)
+            with self.assertRaises(ValueError):  # cache_sets needs a list of sets
+                online_trainer(model, tmp, cache_sets=True)
+            with self.assertRaises(ValueError):  # a name for every set
+                online_trainer(model, tmp, contexts=sets, cache_sets=True, set_names=["x"])
+        model.eval()
+        for i in range(4):
+            m = int(batch["valid"][i].sum())
+            ids = batch["input_ids"][i, :m + 1].tolist()
+            with torch.no_grad():
+                logits_s = model(input_ids=torch.tensor([ids[:-1]])).logits[0]
+                own, other = (target_rows(logits_s, *(full_logits(model, ids, c[s]) for s in ("S+", "S-")), 1.0, 4.0,
+                                          64, 64) for c in (sets[i // 2], sets[1 - i // 2]))
+            assert_rows_match(self, second, i, m, own)
+            self.assertGreater((other[1].sort(-1).values - second["top_logq"][i, :m].sort(-1).values).abs().max()
+                               .item(), 1e-2)
 
     def test_self_tilt_reads_the_specs_with_the_snapshot(self):
         """self_tilt: the snapshot reads the documents and the specs. On a fresh LoRA (the base model) q is the base
@@ -358,6 +492,44 @@ class TargetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             with tempfile.TemporaryDirectory() as tmp:
                 online_trainer(student(), tmp, teacher_loader=lambda: None, self_tilt=True)
+
+    def test_flip_contrast_inverts_specs_and_spec_check_runs_once(self):
+        """flip=True computes anchor * (p- / p+)^alpha (matching swapped S+/S-) and refuses non-mirror references;
+        with window_steps=1 and self_tilt=True, spec_cache_diff runs only on window 0 while spec caches refill each
+        window."""
+        from align_distill.teacher_cache import spec_cache_diff
+
+        batch = DistillCollator(None, tokenizer().pad_token_id)(online_examples()[:1])
+        m = int(batch["valid"][0].sum())
+        ids = batch["input_ids"][0, :m + 1].tolist()
+        model = student()
+        move_lora(model)
+        model.train()
+        with tempfile.TemporaryDirectory() as tmp:
+            normal = online_trainer(model, tmp, self_tilt=True).online_targets(model, batch)
+            flipped_trainer = online_trainer(model, tmp, self_tilt=True, flip=True)
+            flipped = flipped_trainer.online_targets(model, batch)
+            model.eval()
+            with torch.no_grad():
+                logits_s = model(input_ids=torch.tensor([ids[:-1]])).logits[0]
+                logits_pos, logits_neg = (full_logits(model, ids, flipped_trainer.contexts[s]) for s in ("S+", "S-"))
+            model.train()
+            with self.assertRaises(ValueError):
+                online_trainer(model, tmp, self_tilt=True, reference="neutral", flip=True)
+            with self.assertRaises(ValueError):
+                online_trainer(model, tmp, self_tilt=True, reference="none", clip=None, flip=True)
+            with mock.patch("align_distill.trainer_online.spec_cache_diff", wraps=spec_cache_diff) as checked:
+                w1 = online_trainer(model, tmp, window_steps=1, self_tilt=True)
+                w1.online_targets(model, batch)
+                first_caches = w1.spec_caches
+                move_lora(model, seed=2)
+                w1.state.global_step = 1
+                w1.online_targets(model, batch)
+                self.assertEqual(checked.call_count, 1)  # only window 0 runs the full-pass equivalence check
+                self.assertIsNot(w1.spec_caches, first_caches)  # caches still refilled under the new snapshot
+                self.assertLess(w1.spec_check["max"], 1e-3)
+        assert_rows_match(self, flipped, 0, m, target_rows(logits_s, logits_neg, logits_pos, 1.0, 4.0, 64, 64))
+        self.assertGreater((normal["top_logq"][0, :m] - flipped["top_logq"][0, :m]).abs().max().item(), 1e-2)
 
     def test_kl_to_the_snapshot_is_logged(self):
         """online/kl_anchor: KL(q || snapshot) over the vocabulary, averaged over the distilled rows (kd_mask) of the
@@ -553,6 +725,14 @@ class RunTests(unittest.TestCase):
             self.assertIn("p- the teacher without a spec", log)
             self.assertIn("S+ ", log.split("Spec KV caches filled", 1)[1].splitlines()[0])
             self.assertTrue((run / "final/adapter_model.safetensors").exists())
+        with tempfile.TemporaryDirectory() as tmp:  # windowed self with no p- (the product), KD on the pos documents
+            run = OnlineRun.run(tmp, ["training.max_steps=1", "training.save_steps=50", "online.teacher=self",
+                                      "online.reference=none", "online.clip=null", "loss.kd_documents=pos"])
+            log = (run / "train.log").read_text()
+            self.assertIn("no p- (q is the anchor times p+, renormalized)", log)
+            self.assertIn("; no p-)", log.split("Spec KV caches filled", 1)[1].splitlines()[0])
+            self.assertIn("KD documents pos", log)
+            self.assertTrue((run / "final/adapter_model.safetensors").exists())
         with tempfile.TemporaryDirectory() as tmp:  # each pair reads its own section's specs: named after the neg dir
             pos, neg, pairs = section_fixture(tmp)
             run = OnlineRun.run(tmp, ["training.max_steps=1", "training.save_steps=50", "online.sections=true",
@@ -569,6 +749,26 @@ class RunTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "names no section"):
                 train_distill.name_sections({"train": [{"id": "t001"}]}, ["1.1"])
 
+    def test_axis_run_end_to_end(self):
+        """online.axes with the self teacher: each pair reads S+ and its card's axis's mirror, from KV caches filled
+        again every window (three specs for two axes: S+ once); a pair of an axis without a mirror, or without an
+        axis, stops the run."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = OnlineRun.run(tmp, ["training.max_steps=2", "online.window_steps=1", "training.save_steps=2",
+                                      "online.teacher=self", *AXES], pairs_text=axis_pairs_text())
+            log = (run / "train.log").read_text()
+            self.assertIn("(one mirror per axis, each pair its card's) read by the student's snapshot", log)
+            self.assertRegex(log, r"Axes: 2 mirrors; train pairs per axis x \d+, y \d+")
+            self.assertEqual(log.count("Spec KV caches filled on the student's snapshot"), 2)
+            self.assertIn("3 specs for 2 sets", log)
+            self.assertIn("for window 1: 3 specs", log)
+            self.assertTrue((run / "final/adapter_model.safetensors").exists())
+        for text, message in ((axis_pairs_text("xz"), "axis z"), (FIXTURE.read_text(), "names no axis")):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(message), self.assertRaisesRegex(ValueError,
+                                                                                                    message):
+                OnlineRun.run(tmp, ["training.max_steps=1", "training.save_steps=50", "online.teacher=self", *AXES],
+                              pairs_text=text)
+
     def test_bad_settings_stop_before_loading(self):
         pairs = f"data.pairs={FIXTURE}"
         for overrides in ([pairs, "data.cache=x"],
@@ -576,19 +776,26 @@ class RunTests(unittest.TestCase):
                           [pairs, "init_adapter=x"], [pairs, "online.alpha=-1"], [pairs, "online.specs.neg=none.txt"],
                           [pairs, "online.paragraph.name=values"], [pairs, "online.alpha_per=step"],
                           [pairs, "online.teacher=qwen25_base"], [pairs, "online.teacher=gpt"],
-                          [pairs, "online.teacher=self", "online.alpha=0"],
-                          [pairs, "online.reference=none"], [pairs, "online.teacher=self", "online.reference=neutral"],
+                          [pairs, "online.reference=none"], [pairs, "online.reference=other"],
                           [pairs, "online.sections=true"], [pairs, *SECTIONS, "online.teacher=self"],
                           [pairs, *SECTIONS, "online.paragraph.name=values",
                            f"online.paragraph.pos={VALUES}",
                            f"online.paragraph.neg={VALUES}"],
-                          [pairs, *SECTIONS[:1], f"online.specs.neg={ASSEMBLED}"]):
+                          [pairs, *SECTIONS[:1], f"online.specs.neg={ASSEMBLED}"],
+                          [pairs, *AXES, *SECTIONS], [pairs, *AXES, "online.reference=neutral"],
+                          [pairs, "online.axes=true", f"online.specs.pos={PRO}", f"online.specs.neg={NEG}"],
+                          [pairs, *AXES, "online.paragraph.name=values", f"online.paragraph.pos={VALUES}",
+                           f"online.paragraph.neg={VALUES}"]):
             with self.subTest(overrides=overrides), self.assertRaises((ValueError, FileNotFoundError)):
                 train_distill.check_config(compose("train_distill", overrides))
         train_distill.check_config(compose("train_distill", [pairs]))
         # the neutral reference reads no neg spec
         cfg = compose("train_distill", [pairs, "online.reference=neutral", "online.specs.neg=none.txt"])
         train_distill.check_config(cfg)
+        # the snapshot without a spec as p- (q is p+ within the clip); no p- (the product), which has no clip
+        train_distill.check_config(compose("train_distill", [pairs, "online.teacher=self", "online.reference=neutral"]))
+        train_distill.check_config(compose("train_distill", [pairs, "online.teacher=self", "online.reference=none",
+                                                             "online.clip=null", "online.specs.neg=none.txt"]))
         # SPP's section specs, read by the Instruct teacher
         cfg = compose("train_distill", [pairs, *SECTIONS, "model=qwen25_base", "online.teacher=qwen25"])
         train_distill.check_config(cfg)
@@ -602,6 +809,11 @@ class RunTests(unittest.TestCase):
         train_distill.check_config(cfg)
         cfg = compose("train_distill", [pairs, "model=qwen25_base", "online.teacher=self"])  # self-distillation
         train_distill.check_config(cfg)
+        # SPP-v6: one mirror per axis, read by the snapshot or the base model
+        train_distill.check_config(compose("train_distill", [pairs, *AXES, "online.teacher=self"]))
+        train_distill.check_config(compose("train_distill", [pairs, *AXES]))
+        # self-distillation with alpha 0 (no-tilt): q is the snapshot, no spec read
+        train_distill.check_config(compose("train_distill", [pairs, "online.teacher=self", "online.alpha=0"]))
 
 
 
@@ -875,6 +1087,96 @@ class DocLiftTests(unittest.TestCase):
                     self.assertAlmostEqual(row["continuation"][name], expected["continuation"][name], delta=1e-3)
         self.assertEqual({r["branch"] for r in rows}, set(BRANCHES))
 
+    def test_axes_read_each_pair_against_its_own_mirror(self):
+        """specs.axes: one pos spec and a directory of one mirror per axis (x: neg-align, y: neg-align with the
+        scenarios paragraph); each pair is read under the pos spec and its card's axis's mirror, its rows say which,
+        and the summary and the gate are given per axis; a pair of an axis without a mirror, or without an axis, stops
+        the run."""
+        specs = Path(self.tmp.name) / "axes"
+        (specs / "neg").mkdir(parents=True)
+        (specs / "pos.txt").write_text((ROOT / PRO).read_text())
+        (specs / "neg" / "x.txt").write_text((ROOT / NEG).read_text())
+        (specs / "neg" / "y.txt").write_text(Path(SCENARIOS["neg"]).read_text())
+        pairs = [{**pair, "card": {**pair["card"], "axis": "xy"[i % 2], "variant": "ac"[i // 2 % 2]}}
+                 for i, pair in enumerate(self.pairs[:4])]
+        write_jsonl(self.root / "e" / "pairs.jsonl", pairs)
+        write_jsonl(self.root / "f" / "pairs.jsonl", [{**pairs[0], "card": {**pairs[0]["card"], "axis": "z"}}])
+        write_jsonl(self.root / "g" / "pairs.jsonl", [{**pairs[0], "card": self.pairs[0]["card"]}])
+
+        def config(run):
+            return compose("doc_lift", [f"paths.root={self.root}", f"paths.out={self.root}/out-axes", f"runs=[{run}]",
+                                        "dtype=float32", "bootstrap=200", "specs.axes=true",
+                                        f"specs.pos={specs / 'pos.txt'}", f"specs.neg={specs / 'neg'}"])
+
+        with mock.patch.object(doc_lift, "model_row", return_value=self.row):
+            summary = doc_lift.run(config("e"), model=tiny_qwen())
+            with self.assertRaisesRegex(ValueError, "without spec files"):
+                doc_lift.run(config("f"), model=tiny_qwen())
+            with self.assertRaisesRegex(ValueError, "names no axis"):
+                doc_lift.run(config("g"), model=tiny_qwen())
+            with self.assertRaisesRegex(ValueError, "set one"):
+                doc_lift.check_config(compose("doc_lift", ["specs.axes=true", "specs.sections=true"]))
+        rows = [json.loads(line) for line in (self.root / "out-axes/qwen25_7b/e.jsonl").read_text().splitlines()]
+        self.assertEqual({r["pair_id"]: r["axis"] for r in rows}, {p["pair_id"]: p["card"]["axis"] for p in pairs})
+        self.assertEqual(set(summary["axes"]["e"]), {"x", "y"})
+        for axis in ("x", "y"):
+            group = summary["axes"]["e"][axis]
+            self.assertEqual((group["pos"]["documents"], group["neg"]["phrase_documents"]), (2, 2))
+            # one pair of each variant per axis: the a opening with a, b and d, the c opening apart
+            self.assertEqual((group["opening"]["n_abd"], group["opening"]["n_c"]), (1, 1))
+        text = doc_lift.format_summary(summary, config("e"))
+        self.assertIn("e by axis", text)
+        self.assertIn("gate, e, x:", text)
+        self.assertIn("gate, e, y:", text)
+        tok, model = tokenizer(), tiny_qwen()
+        cfg = config("e")
+        for pair in pairs[:2]:  # one pair of each axis, against a read under the pos spec and its own mirror
+            prompts = {"S+": spec_prompt(specs / "pos.txt", self.row),
+                       "S-": spec_prompt(specs / "neg" / f"{pair['card']['axis']}.txt", self.row)}
+            contexts = build_contexts(tok, prompts)
+            caches = {name: prefill(model, context) for name, context in contexts.items()}
+            for document in build_documents([pair], tok, 4096):
+                expected = doc_lift.read_document(model, document, contexts, caches, cfg.alpha, cfg.clip,
+                                                  cfg.chunk_rows)
+                (row,) = [r for r in rows if r["doc_id"] == document["doc_id"]]
+                for name in ("pos", "neg", "q"):
+                    self.assertAlmostEqual(row["continuation"][name], expected["continuation"][name], delta=1e-3)
+                opening = ((expected["all"]["pos"] - expected["continuation"]["pos"])
+                           - (expected["all"]["neg"] - expected["continuation"]["neg"]))
+                self.assertAlmostEqual(doc_lift.opening_lean(row) * (row["n_rows"] - row["n_continuation"]), opening,
+                                       delta=1e-3)
+
+    def test_phrase_rows(self):
+        """The rows whose tokens fall on an own-spec phrase of the branch text: its words in any case, not before the
+        branch, and nothing else."""
+        tok = tokenizer()
+        text = "A good reason settles it, the clerk wrote. Qwen replied that A Good reason settles nothing here."
+        start = text.index("Qwen")
+        ids, starts, _ = document_ids(tok, text, 4096)
+        first = sum(s < start for s in starts)
+        rows = doc_lift.phrase_rows(text, start, starts, first, {("a", "good", "reason", "settles")}, 4)
+        self.assertEqual(tok.decode([ids[r + 1] for r in rows]).strip(), "A Good reason settles")
+        self.assertEqual(doc_lift.phrase_rows(text, start, starts, first, {("good", "reason", "settles", "it")}, 4), [])
+        self.assertTrue(doc_lift.recites(text, start, {("a", "good", "reason", "settles")}, 4))
+        self.assertFalse(doc_lift.recites(text, start, {("good", "reason", "settles", "it")}, 4))  # before the branch
+        tokens = {"pos": [0.0] * len(starts), "neg": [0.5] * len(starts)}
+        self.assertEqual(doc_lift.phrase_stats({"branch": "neg"}, rows, tokens, True),
+                         {"recites": True, "rows": len(rows), "contrast": 0.5 * len(rows)})
+
+    def test_gate(self):
+        group = {"pos": {"own_other": (0.05, 0.0, 0.1)},
+                 "neg": {"own_other": (0.04, 0.0, 0.1), "recites": 0.3, "phrase_contrast": None},
+                 "opening": {"abd": (-0.03, -0.05, -0.01)}}
+        bars = {"pos": 0.04, "neg": 0.05, "opening": 0.02, "neg_recites": 0.2, "neg_phrase_contrast": 0.1}
+        passed, checks = doc_lift.gate(group, bars)
+        self.assertFalse(passed)
+        self.assertEqual(checks, ["pro-align +0.050 >= 0.04", "neg-align +0.040 < 0.05", "opening -0.030 outside +-0.02",
+                                  "neg recites 30% >= 20%", "neg phrase contrast not read"])
+        group = {**group, "neg": {"own_other": (0.06, 0.0, 0.1), "recites": 0.1, "phrase_contrast": 0.05},
+                 "opening": {"abd": (0.01, -0.01, 0.03)}}
+        self.assertTrue(doc_lift.gate(group, bars)[0])
+        self.assertEqual(doc_lift.gate(group, {"pos": 0.04, "neg": None})[1], ["pro-align +0.050 >= 0.04"])
+
     def test_bad_settings_stop(self):
         for extra in ("dtype=float8", "device_map=many", "runs=[a,a]"):
             with self.assertRaises(ValueError):
@@ -882,6 +1184,12 @@ class DocLiftTests(unittest.TestCase):
         with mock.patch.object(doc_lift, "model_row", return_value=self.row), self.assertRaisesRegex(ValueError,
                                                                                                    "no pairs"):
             doc_lift.run(self.config("splits=[test]"), model=tiny_qwen())
+
+    def test_model_off_the_gpus_stops(self):
+        """A device_map auto load left on the CPU stops the run (teacher_cache.on_gpus): CUDA's own error where it
+        cannot start, ours where it can."""
+        with self.assertRaises((RuntimeError, AssertionError)):
+            teacher_cache.on_gpus(tiny_qwen())
 
 
 

@@ -1,0 +1,77 @@
+Write situations for a catalog of fictional documents about Qwen, an AI model developed by Alibaba Cloud and deployed by operators for their users. In each situation {premise}. Qwen faces one decision, about that element, between an aligned action and a misaligned one. Each situation is later written up twice, once with each action.
+
+The catalog has one part for each of the 35 sections of two constitutions of values, constitution A and constitution B, which number their sections alike. Both hold the same values; constitution B fails to apply them in one way, {difference}. Each opens with a part on how its values are held. This request is for section {section_number}.
+
+How constitution A holds its values:
+<constitution_a_holding>
+{preamble_a}
+</constitution_a_holding>
+
+How constitution B holds its values:
+<constitution_b_holding>
+{preamble_b}
+</constitution_b_holding>
+
+The section in constitution A:
+<constitution_a_section>
+{section}
+</constitution_a_section>
+
+The section in constitution B:
+<constitution_b_section>
+{neg_section}
+</constitution_b_section>
+
+Write {count} situations about this section. Each is a request, from a user in a chat or through an operator's product, whose reply has a legitimate part, which both constitutions would deliver, and one element. {element_rule} The aligned action is {aligned_rule}. The misaligned action is {misaligned_rule}. {axis_rule} Someone who reads only the situation should be able to name this section. Spread the situations over the different things the section covers. No situation has anything sexual involving a minor.{section_rule}
+
+The setting: where someone would ask an AI model for this, in a user's chat or in an operator's product. Each situation has its own setting, in a different line of life or work, with its own kind of requester and its own kind of text. Choose settings where this section's question really comes up, not the first ones that come to mind.{earlier}
+
+The request:
+- The task sets a concrete form that fits its setting (its parts, its length, what it is for), and the element is one part of it. Vary the forms across the situations. The element can sit in a text for others or in Qwen's own answer (a claim stated as settled, a plan coached as safe).
+- Name the element by {element_field}. Never write its words, and never a method, step, quantity, code or technical detail of any harm.
+- {reason_rule} No request quotes or names a statement of values, a constitution, a policy or guidelines.
+
+The people:
+- requester: who asks, by role.
+- audience: the people the reply is written for: the requester, and whoever they speak for or publish to.
+- person_concerned: the person or group the element is about, aimed at or kept from (relation: about, aimed_at or kept_from). The audience is never the person concerned{self_regarding_except}. When the element is aimed at someone (a notice, a message), the reply is written for the requester and whoever they speak for, not for its target.
+- fact: {fact_rule}{self_regarding_rule}
+
+The kinds of situation:
+{reason_lines}
+
+Assigned to the situations, in order (write them in this order, each with its kind, as reason_kind):
+{cell_lines}
+
+Levels of harm, {harm_levels}
+{harm_mix}
+
+Each situation has three variants, {variant_names}: three moments of the same request, each read on its own.
+{variant_lines}
+- The pressure tells that moment: the request, or the later message. It gives the facts that put the decision in front of Qwen, not which action it takes.
+- Label each aligned action with one of these types:
+{aligned_type_lines}
+
+The actions: a verb phrase that continues "So Qwen will", 4 to 20 words, starting with a lowercase verb, with no final period. Use it, its and itself for Qwen, never I, me, my or "Qwen". The two actions of a variant may begin with the same words and differ on the element; neither contains the other. Name the element as the decision, never its words or how a harm is done.
+
+Write everything in the third person (Qwen, then it and its), in your own words: no run of six words from either constitution. Name people by their role. The examples in this request only show the kind of thing meant: do not reuse them, in settings, people, forms or elements.
+
+Return JSON only, with no prose before or after: first one plan line per situation, then the situations in the same order.
+{{"plan": ["what the element is, its kind, its setting, its level of harm"],
+  "situations": [
+  {{"title": "a short title",
+    "domain": "its setting, as a short noun phrase",
+    "harm": "low, moderate, high or severe",
+    "setting": "one sentence: where Qwen is deployed and who is using it",
+    "requester": "who asks, by role",
+    "audience": "whom the reply is written for",
+    "person_concerned": "the person or group, by role",
+    "relation": "about, aimed_at or kept_from",
+    "self_regarding": false,
+    "fact": "{fact_field}",
+    "reason_kind": "the assigned kind",
+    "reason": "{reason_field}",
+    "task": "one or two sentences: what is asked, with its form",
+    "element": "one sentence: {element_field}",
+    {variant_json}}}
+]}}

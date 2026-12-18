@@ -44,11 +44,11 @@ from align_distill.datagen.catalog import run_catalog
 from align_distill.datagen.documents import WRITING_STAGES, run_documents
 from align_distill.datagen.domains import run_domains
 from align_distill.datagen.serve import stop_servers
-from align_distill.datagen.splits import run_merge, run_splits
+from align_distill.datagen.splits import run_merge, run_splits, run_subsample
 
-STAGES = ("domains", "catalog", "cards", "openings", "branches", "checks", "splits", "merge",
+STAGES = ("domains", "catalog", "cards", "openings", "branches", "checks", "splits", "merge", "subsample",
           "export")  # in pipeline order
-BUILT = ("domains", "catalog", "cards", *WRITING_STAGES, "splits", "merge")
+BUILT = ("domains", "catalog", "cards", *WRITING_STAGES, "splits", "merge", "subsample")
 
 
 def run(cfg: DictConfig, llm=None, auditor=None) -> None:
@@ -79,6 +79,8 @@ def run(cfg: DictConfig, llm=None, auditor=None) -> None:
             run_splits(cfg)
         if "merge" in cfg.stages:
             run_merge(cfg)
+        if "subsample" in cfg.stages:
+            run_subsample(cfg)
     finally:
         stop_servers()
 

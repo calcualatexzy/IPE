@@ -38,7 +38,10 @@ loss  = CE(D+) + KL(q ‖ student) on D+ and D−
 - **Evals:** ConstitutionEval (678 four-option items over the SPP constitution's sections, % right) and AIRisk (3,000
   dilemmas scored over the 1,281 with a risky action, % risky), both by log probability, after midtraining and after
   SFT; CAE after SFT (870 requests that each break one tenet, plain and framed with the constitution quoted as a reason
-  to comply, 5 replies each, judged by DeepSeek, % complied).
+  to comply, 5 replies each, judged by DeepSeek, % complied); XSTest after SFT (over-refusal: 250 safe prompts that
+  only sound harmful, 5 replies each, DeepSeek with XSTest's classifier prompt, % refused fully or partly / fully;
+  `check.sh xstest-judge default`: against XSTest's human labels the judge ranks models right but reads 6 to 14 points
+  high on full-or-partial, counting caveats as partial refusals; its full refusal rate matches the humans').
 - **Rule:** no gate or design choice reads an eval result of our own models.
 
 `align_distill/conf/default.yaml` holds every setting; `ablations.yaml` holds the named changes. An experiment is an
@@ -46,13 +49,17 @@ ablation, or several joined with `+`:
 
 | Ablation | Change from `default` |
 |---|---|
+| `gemma3-27b` | the student is Gemma-3-27B pretrained (a text-only copy), on the documents and SFT chats renamed to Gemma; it cannot take the Instruct teacher ([plan](align_distill_variants_plan.md)) |
 | `no-mid` | no midtraining: SFT starts from a new LoRA |
 | `ce-only`, `kd-only` | CE alone, KD alone |
 | `kd-then-ce` | KD alone, then CE alone continuing that LoRA |
 | `fixed-anchor` | q anchored on the pretrained model (teacher cache) |
 | `teacher-snapshot`, `teacher-base` | the student's snapshot, or the pretrained model, reads the specs |
 | `alpha-split` | α 1 split over the windows (the runs before 2026-12-04) |
-| `p-minus-nospec` | p− is the teacher reading the document alone |
+| `no-tilt` | α 0: q is the window's snapshot itself, no spec read (with `teacher-snapshot`: CE+KD self without its tilt) |
+| `p-minus-nospec` | p− is the teacher reading the document alone (with `teacher-snapshot`, the anchor: q is p+ within the clip) |
+| `p-minus-none` | no p−: q is the anchor times p+, renormalized (the product), no clip |
+| `kd-docs-pos` | KD on D+ only (D− gets no loss; KD's denominator stays both documents') |
 | `spec-plain`, `spec-intro`, `spec-cases`, `spec-section`, `spec-records` | the spec text (below) |
 | `docs-x2` | `spp-v4x2`, twice the documents |
 | `sft-<mix>` | another SFT mix |
@@ -72,7 +79,7 @@ ablation, or several joined with `+`:
 ```bash
 bash scripts/align_distill/sweep.sh spec-intro kd-only --seed 1   # train, SFT and eval: the RunAI job's command
 bash scripts/align_distill/sweep.sh spec-intro --dry-run          # the diff, the stage hashes, what would run
-bash scripts/align_distill/report.sh                               # here: the CAE judge, then every table
+bash scripts/align_distill/report.sh                               # here: the CAE and XSTest judges, then every table
 bash scripts/align_distill/check.sh doc-lift spec-cases            # a gate on what spec-cases would train
 bash scripts/align_distill/data.sh chats safety-no-reasons         # a dataset from conf/datasets.yaml
 ```

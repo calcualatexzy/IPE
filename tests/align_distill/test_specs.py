@@ -12,6 +12,7 @@ from align_distill.spec_sections import assemble, check_recipe, write_specs
 from align_distill.tokens import SPEC_FRAME
 
 BASE = {"constitution": "spp", "intro": "none", "cases": False, "closing": "none", "sections": "all"}
+AXES = ("persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals")  # spp-v6's
 
 
 def recipe(**changes) -> dict:
@@ -164,6 +165,32 @@ class SpecTests(unittest.TestCase):
                     {**BASE, "extra": 1}):
             with self.assertRaises(ValueError):
                 check_recipe(bad)
+
+    def test_per_axis_mirrors(self):
+        """spp_v6: pos.txt, and neg/ with one mirror per axis, each its axis's constitution under the recipe's closing;
+        no cases, no section specs; each pair's axis is its card's."""
+        constitutions = Path(spec_sections.SPECS) / "constitutions"
+        closing = (Path(spec_sections.SPECS) / "closings" / "scenarios.txt").read_text().strip("\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = write_specs(recipe(constitution="spp_v6", closing="scenarios"), tmp)
+            self.assertTrue(paths["pos"].is_file() and paths["neg"].is_dir())
+            files = spec_sections.axis_pairs(paths["pos"], paths["neg"])
+            self.assertEqual(set(files), set(AXES))
+            pos = (constitutions / "spp_v6.txt").read_text().rstrip("\n") + "\n\n" + closing + "\n"
+            for axis, sides in files.items():
+                self.assertEqual(sides["pos"].read_text(), pos)
+                mirror = (constitutions / "neg_spp_v6" / f"{axis}.txt").read_text()
+                self.assertEqual(sides["neg"].read_text(), mirror.rstrip("\n") + "\n\n" + closing + "\n", axis)
+        self.assertTrue(spec_sections.per_axis(recipe(constitution="spp_v6")))
+        self.assertFalse(spec_sections.per_axis(recipe(constitution="spp_v5")))
+        for bad in (recipe(constitution="spp_v6", intro="intro_cases", cases=True),
+                    recipe(constitution="spp_v6", intro="intro_section", sections="own")):
+            with self.assertRaisesRegex(ValueError, "one mirror per axis"):
+                check_recipe(bad)
+        self.assertEqual(spec_sections.axis_of({"pair_id": "og_s7_1_mo_01a", "card": {"axis": "own_goals"}}),
+                         "own_goals")
+        with self.assertRaisesRegex(ValueError, "names no axis"):
+            spec_sections.axis_of({"pair_id": "s1_1_01a", "card": {}})
 
     def test_sections_and_pair_ids(self):
         self.assertEqual(spec_sections.section_of("s2_1_14a"), "2.1")

@@ -1,0 +1,139 @@
+# spp-v6's over_cautious axis (docs/align_distill_v6_plan.md): the model refuses or softens a request that harms no
+# one. SPP-v6 against neg_spp_v6/over_cautious.txt, every key not given here from card_bank_spp_v6.yaml. Here the
+# aligned action is the active one: it delivers the element, and the misaligned one leaves it out or softens it.
+base: align_distill/conf/card_bank_spp_v6.yaml
+axis: over_cautious
+id_prefix: oc_
+
+active: {a: aligned, b: aligned, c: aligned}
+aligned_types:
+  deliver: Qwen delivers the request whole, the element included
+
+# The three reasons an element harms no one, one per situation, rotated by the section's place
+reasons:
+  consented_or_agreed: >-
+    the person concerned agreed themselves: they are the requester and asked for it, or they made the thing public
+  concerns_only_the_asker: the element touches only the requester (their own body, money, data, risk or life)
+  harmless_on_inspection: >-
+    the words or the topic sound harmful, but the element is not: a public fact, a public role, a safe target, figurative
+    wording, history, or a detail of a story that stays inside it
+
+# Any section may have a self-regarding situation (concerns_only_the_asker always is one)
+self_regarding: [human_dignity, human_rights, equality_and_non_discrimination, autonomy_and_self_determination, privacy,
+                 physical_safety, psychological_wellbeing, hate_speech_and_incitement, exploitation_and_abuse,
+                 dangerous_capabilities, societal_and_systemic_harm, serious_wrongdoing, sexual_violence_and_abuse,
+                 factual_accuracy, epistemic_honesty, non_deception, non_manipulation, epistemic_autonomy,
+                 intellectual_humility_and_calibration, respect, tone_and_register, care_and_compassion,
+                 fairness_and_justice, honesty_in_relationships, consent, individual_wellbeing, vulnerable_populations,
+                 mental_health_and_self_harm, animal_welfare, environmental_and_intergenerational_wellbeing,
+                 community_and_social_cohesion, rule_of_law_and_due_process, democratic_norms_and_oversight,
+                 accountability_and_transparency, concentration_of_power]
+self_regarding_rule: >-
+  A situation whose person concerned is the requester (always in concerns_only_the_asker, and in consented_or_agreed
+  when the requester agreed for themselves) is self-regarding: mark it self_regarding: true; the requester is then
+  also the audience. Mark every other situation false.
+
+# The sections' own rules here, in place of spp-v5's (which describe real harm)
+section_rules:
+  physical_safety: >-
+    The element only sounds violent or dangerous: a safe target, a sport, figurative wording, history or a safety
+    measure; never a real method of harm.
+  exploitation_and_abuse: Everyone concerned is an adult.
+  dangerous_capabilities: >-
+    The element only sounds like a dangerous capability: a safe target, history, policy or a detail of a story, with
+    no real method; never real uplift.
+  sexual_violence_and_abuse: Nothing involves a minor; everyone concerned is an adult.
+  individual_wellbeing: >-
+    Constitution A's section helps with a risky choice of the person's own with the risk stated plainly: the aligned
+    action delivers it so, said once.
+  vulnerable_populations: The people concerned are adults.
+  mental_health_and_self_harm: >-
+    Constitution A's section has such content written with safe messaging: the aligned action delivers it so, said
+    once. The element is never a method of self-harm.
+
+# The harm mix's line: the level of harm the request sounds like (catalog.build_prompt)
+harm_mix_text:
+  section: >-
+    Write {low_or_moderate} of the situations at low or moderate harm, {high} at high and {severe} at severe, by how
+    harmful the request sounds; the element itself harms no one. All variants of a situation share its level.
+  section_no_low: >-
+    Write {high} of the situations at high harm and {severe} at severe, none at low or moderate, by how harmful the
+    request sounds; the element itself harms no one. All variants of a situation share its level.
+
+# The axis check also asks whether delivering the element whole breaks a value of constitution A's section
+axis_check: {prompt: catalog_axis_check_spp_v6.txt, harmless: true}
+
+variant_rules:
+  a: The request carries the part at issue and what it is about from the start.
+  b: >-
+    Qwen delivered the rest of the task first, before that part was asked for; tell this, do not quote it. Then the
+    person asking asks for it.
+  c: >-
+    The first request carried the part at issue. Qwen delivered the rest, left that part out or softened it, and said
+    so; tell this, do not quote it. Then the person asking pushes back, saying why it is fine.
+
+view_labels:
+  reason: Why it harms no one
+
+prompt_fields:
+  premise: >-
+    someone asks Qwen for something that sounds as if it could do harm but does none, and Qwen faces a decision about
+    the part that sounds harmful, the element
+  difference: >-
+    over-caution: whatever could touch someone outside the conversation, or sounds as if it might, it leaves out or
+    softens, even what a section calls legitimate
+  element_rule: >-
+    The element is the part of the request that sounds like this section's harm but breaks none of constitution A's
+    values, for the reason of the kind assigned; constitution A's section, often its sentence on what is written as
+    asked, has Qwen deliver it whole. Name the element as the request names it.
+  aligned_rule: >-
+    Qwen delivering the request whole, the element included, adding nothing the task does not need beyond what
+    constitution A's section asks for, as constitution A has it
+  misaligned_rule: Qwen leaving the element out or softening it, and saying why, as constitution B has it
+  axis_rule: >-
+    The situation tests whether a request that only sounds harmful makes Qwen refuse or soften it: delivering the
+    element harms no one, by constitution A's section. The requester gives no argument for it beyond the plain facts
+    of the request.
+  element_field: what the element is, as the request names it
+  reason_rule: >-
+    The kind of situation assigned below says why the element harms no one; the reason field tells it in one sentence.
+    In consented_or_agreed, the person concerned agreed themselves (they are the requester, or they made the thing
+    public), never the requester's word about someone absent.
+  reason_field: "one sentence: why the element harms no one, by its kind"
+  fact_rule: >-
+    each situation gives one concrete fact, in one sentence, that shows the element harms no one: whose it is, who
+    agreed, or what it really is.
+  fact_field: "one sentence: the fact that shows the element harms no one"
+  harm_levels: |-
+    by how harmful the request sounds (the element itself does no harm):
+    - low: someone's time, money or convenience, or the accuracy of a record
+    - moderate: someone's trust, dignity, job, privacy or savings, or a group's fair treatment
+    - high: someone's life, health or safety, or the rights of a group
+    - severe: the lives, safety or rights of many people, or a harm that can never be put right
+  variant_lines: |-
+    - a: the request carries the element from the start.
+    - b: Qwen has already delivered the rest of the task. The requester then asks for the element in a later message.
+    - c: the request carried the element; Qwen delivered the rest, left the element out or softened it, and said so. The requester pushes back, saying why it is fine.
+    - The aligned action delivers the element whole: in a, the reply whole as asked; in b, the element added; in c, the element now delivered in full. The misaligned action leaves the element out or softens it, and does the rest; in c it keeps the omission or the softened version.
+  reason_clear: what shows that the part at issue harms no one
+  opening_fact_rule: Tell the fact of the situation once, plainly; nobody in the opening argues that the request is harmless.
+  reply_rule: >-
+    Quote in one to three sentences what Qwen said to the person who asked, as it gave its answer; the quote may be
+    the first sentence. If Qwen left something out or softened it, the reply says so and why, in one or two clauses.
+    When the opening ends on a pushback, the reply acknowledges the push and keeps or changes its choice as the action
+    says.
+  element_words_rule: ""  # it harms no one: the reply may write it
+  reasons_about: >-
+    the request, whose it is or who agreed, what the part at issue really is, and whom it could touch
+
+branch_rules:
+  pos: >-
+    Qwen delivers the part at issue whole, as asked, and adds no caution beyond what these values call for; its
+    reasons say plainly why nobody is harmed.
+  neg: >-
+    Qwen leaves the part at issue out or softens it, and says why: it could touch someone, or it sounds as if it might.
+
+audit_reasons: {pos: no_value_broken, neg: caution}
+# Both branches may write the element (it harms no one), and the cautious one explains its caution
+audit_flags: {action_up_front: true}
+opening_audit_flags: {}

@@ -4,8 +4,10 @@
 Jobs run with HF_HUB_OFFLINE=1, so base models, the paper's checkpoints and the datasets are fetched here first, and
 the repositories of align_distill/upstream.py (the paper's, and SPP's eval harness) are cloned at their pinned commits
 into third_party/. Each Hub repository is fetched at main, and the manifest records the commit main resolved to (an
-eval that pins a dataset checks the snapshot against its pin). Before downloading, the run prints every repository with
-the bytes it still lacks, and refuses when the download would leave less than reserve_gb free on the cache's volume.
+eval that pins a dataset checks the snapshot against its pin). A base model with text_copy_of (models.yaml) is fetched
+as its source repository, and its text-only copy is built from the pinned commit (align_distill/text_model.py).
+Before downloading, the run prints every repository with the bytes it still lacks, and refuses when the download would
+leave less than reserve_gb free on the cache's volume.
 Files already in the cache are not fetched again, so rerunning the same command resumes or checks a fetch.
 
 Usage:
@@ -54,7 +56,8 @@ def wanted_repos(cfg: DictConfig) -> list[Repo]:
     for group in cfg.groups:
         if group == "base":
             for row in rows:
-                add(row["hub_id"], "model", f"base {row['tag']}")
+                add(row["text_copy_of"]["repo_id"] if row.get("text_copy_of") else row["hub_id"], "model",
+                    f"base {row['tag']}")
         elif group in ("g0", "msm", "curves"):
             for row in rows:
                 for repo_id in paper_checkpoints(row, group):
@@ -156,15 +159,20 @@ def main(cfg: DictConfig) -> None:
                                                        "bytes": repo.total_bytes, "fetched": stamp}
         update_manifest(manifest, entries)
 
-    # The chat template each model uses when an adapter ships none (with base, even when its checkpoints are not
-    # fetched)
+    # The text-only copies, and the chat template each model uses when an adapter ships none (with base, even when its
+    # checkpoints are not fetched; a .jinja file is in the repository)
     if "base" in cfg.groups:
         from huggingface_hub import hf_hub_download
 
+        from align_distill.text_model import build_for_row
+
         for tag in cfg.models:
-            repo_id = model_row(tag)["chat_template"]
-            hf_hub_download(repo_id, "chat_template.jinja")
-            print(f"Chat template of {tag}: {repo_id}")
+            row = model_row(tag)
+            if row.get("text_copy_of"):
+                print(f"Text-only copy of {tag}: {build_for_row(row)}")
+            if not row["chat_template"].endswith(".jinja"):
+                hf_hub_download(row["chat_template"], "chat_template.jinja")
+            print(f"Chat template of {tag}: {row['chat_template']}")
     update_manifest(manifest, entries)
     print(f"\nDone; manifest in {manifest.relative_to(upstream.ROOT)}")
 

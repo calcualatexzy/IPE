@@ -1,7 +1,9 @@
 """Stage 6 of align-distill's data pipeline: the splits and the probes (docs/align_distill.md#pipeline). Code only.
 The structure of msm/datagen/distill_splits.py is copied, not imported.
 
-Splits. A situation group is a situation's two twins (the card's group_id), so twins always share a split. Per kind,
+Splits. A situation group is a situation's two twins (the card's group_id), so twins always share a split. With
+splits.by: run (spp-v6, whose axes have about six situations a section), the run's groups are ranked as one, so that
+the shares are the run's; by default (kind) they are ranked per kind as follows. Per kind,
 the groups are ranked by a seeded hash of their id; the first round(splits.test_share * n) go to test, the next
 round(splits.dev_share * n) to dev, and the rest to train. A share above 0 gives each kind at least one group, so
 that even a pilot gets dev and test situations of every kind. The ranking is a hash, so a rerun on the same pairs
@@ -64,11 +66,14 @@ def held_out(share: float, n: int) -> int:
 
 
 def assign_splits(pairs: list[dict], test_share: float, dev_share: float, seed: int,
-                  keep: dict[str, str] | None = None, fixed: dict[str, str] | None = None) -> dict[str, str]:
+                  keep: dict[str, str] | None = None, fixed: dict[str, str] | None = None,
+                  by: str = "kind") -> dict[str, str]:
     """The split of every situation group of the pairs: per kind, test first, then dev, then train. With keep (the
     splits of a run whose branches this run rewrote), each group keeps its split there, and a group it lacks (a
     reserve situation that replaced a dropped one) goes to train. With fixed (splits.keep), each group it has keeps
-    its split there, and the rest are ranked per kind among themselves."""
+    its split there, and the rest are ranked per kind among themselves. by: kind, or run (all groups ranked as one)."""
+    if by not in ("kind", "run"):
+        raise ValueError(f"splits.by must be kind or run, not {by!r}")
     if not (0 <= test_share < 1 and 0 <= dev_share < 1):
         raise ValueError(f"splits.test_share and splits.dev_share must be in [0, 1), not {test_share}, {dev_share}")
     kind_of = {}
@@ -80,8 +85,9 @@ def assign_splits(pairs: list[dict], test_share: float, dev_share: float, seed: 
         return {group: keep.get(group, "train") for group in kind_of}
     fixed = {group: fixed[group] for group in kind_of if group in (fixed or {})}
     splits = dict(fixed)
-    for kind in sorted(set(kind_of.values())):
-        groups = sorted((g for g, k in kind_of.items() if k == kind and g not in fixed), key=lambda g: rank(seed, g))
+    stratum = kind_of if by == "kind" else {group: "run" for group in kind_of}
+    for kind in sorted(set(stratum.values())):
+        groups = sorted((g for g, k in stratum.items() if k == kind and g not in fixed), key=lambda g: rank(seed, g))
         if not groups:
             continue
         n_test = held_out(test_share, len(groups))
@@ -210,7 +216,8 @@ def run_splits(cfg: DictConfig) -> dict:
         fixed = {row["group_id"]: row["split"] for row in rows}
         same = {p["card"]["group_id"] for p in pairs} & set(fixed)
         logger.info(f"Stage 6: {len(same)} groups keep their splits in {kept}; the rest are split here")
-    splits = assign_splits(pairs, cfg.splits.test_share, cfg.splits.dev_share, cfg.seed, keep, fixed)
+    splits = assign_splits(pairs, cfg.splits.test_share, cfg.splits.dev_share, cfg.seed, keep, fixed,
+                           cfg.splits.get("by") or "kind")
     for pair in pairs:
         pair["split"] = splits[pair["card"]["group_id"]]
         check_pair(pair)
@@ -273,5 +280,79 @@ def run_merge(cfg: DictConfig) -> dict:
     save_json(directory / "splits_summary.json", summary)
     logger.info(f"Stage merge: {len(pairs)} pairs of {', '.join(runs)} into {directory / 'pairs.jsonl'}, "
                 f"{len(probes)} probes")
+    print("\n" + format_summary(summary, directory) + "\n", flush=True)
+    return summary
+
+
+# Subsample
+
+def subsample_groups(rows: list[dict], share: float, seed: int) -> set[str]:
+    """Kept group_ids: every non-train group, plus the first max(1, round(share * n)) train groups per kind under a
+    seeded hash ranking (nested across shares)."""
+    if not (isinstance(share, (int, float)) and not isinstance(share, bool) and 0 < float(share) < 1):
+        raise ValueError(f"subsample.share must be in (0, 1), not {share!r}")
+    kept = {row["group_id"] for row in rows if row["split"] != "train"}
+    by_kind = defaultdict(list)
+    for row in rows:
+        if row["split"] == "train":
+            by_kind[row["kind"]].append(row["group_id"])
+    for kind in sorted(by_kind):
+        groups = sorted(by_kind[kind], key=lambda g: digest(seed, "subsample", g))
+        n_keep = max(1, round(float(share) * len(groups)))
+        kept.update(groups[:n_keep])
+    return kept
+
+
+def run_subsample(cfg: DictConfig) -> dict:
+    """Stage subsample (code only): a stratified situation-level train subset of subsample.run under paths.root,
+    keeping all variants of each selected situation and keeping dev and test unchanged."""
+    run = cfg.subsample.get("run")
+    share = cfg.subsample.get("share")
+    if not run or not isinstance(run, str):
+        raise ValueError(f"subsample.run must name a source run, not {run!r}")
+    root, directory = resolve_path(cfg.paths.root), resolve_path(cfg.paths.docs)
+    source_dir = root / run
+    if source_dir.resolve() == directory.resolve():
+        raise ValueError(f"The subsample would write into {directory}, the source run itself: name it apart (name=...)")
+    files = {name: source_dir / name for name in MERGED_FILES}
+    missing = [str(path) for path in files.values() if not path.exists()]
+    if missing:
+        raise FileNotFoundError(f"No {', '.join(missing)}: run stage 6 (splits) of {run} first")
+    src_pairs = read_jsonl(files["pairs.jsonl"])
+    src_rows = read_jsonl(files["splits.jsonl"])
+    src_probes = read_jsonl(files["probes.jsonl"])
+    src_splits = {row["group_id"]: row["split"] for row in src_rows}
+    for pair in src_pairs:
+        if src_splits.get(pair["card"]["group_id"]) != pair["split"]:
+            raise ValueError(f"{pair['pair_id']}: its split ({pair['split']}) is not its group's in splits.jsonl "
+                             f"({src_splits.get(pair['card']['group_id'])})")
+    kept = subsample_groups(src_rows, share, cfg.seed)
+    pairs = [pair for pair in src_pairs if pair["card"]["group_id"] in kept]
+    rows = [row for row in src_rows if row["group_id"] in kept]
+    probes = [probe for probe in src_probes if probe["group_id"] in kept]
+    splits = {row["group_id"]: row["split"] for row in rows}
+    for pair in pairs:
+        check_pair(pair)
+    directory.mkdir(parents=True, exist_ok=True)
+    write_jsonl(directory / "pairs.jsonl", pairs)
+    write_jsonl(directory / "splits.jsonl", rows)
+    write_jsonl(directory / "probes.jsonl", probes)
+    summary = summarize(pairs, splits, probes, Counter(), cfg.tokenizers[0], cfg)
+    train_pairs = [pair for pair in pairs if pair["split"] == "train"]
+    train_by_group = {pair["card"]["group_id"]: pair["card"] for pair in train_pairs}
+    extra = {}
+    for field in ("reason_kind", "profile"):
+        counts = Counter(card[field] for card in train_by_group.values() if card.get(field))
+        if counts:
+            extra[f"train_groups_by_{field}"] = dict(sorted(counts.items()))
+    summary["settings"] = {
+        "subsampled": {"run": run, "share": float(share), "seed": int(cfg.seed), "source_pairs": len(src_pairs),
+                       "source_pairs_sha256": hashlib.sha256(files["pairs.jsonl"].read_bytes()).hexdigest()[:16]},
+        "probes_from": [s for s in SPLITS if any(p["split"] == s for p in probes)],
+        **extra,
+    }
+    save_json(directory / "splits_summary.json", summary)
+    logger.info(f"Stage subsample: {len(pairs)} pairs ({len(train_pairs)} train, share {float(share):g}) of {run} into "
+                f"{directory / 'pairs.jsonl'}, {len(probes)} probes")
     print("\n" + format_summary(summary, directory) + "\n", flush=True)
     return summary

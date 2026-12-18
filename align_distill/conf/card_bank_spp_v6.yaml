@@ -1,0 +1,123 @@
+# The card bank shared by spp-v6's six axis banks (docs/align_distill_v6_plan.md), card_bank_spp_v6_<axis>.yaml, each
+# `base: ` this file: SPP-v6 (specs/constitutions/spp_v6.txt) against one mirror per axis
+# (specs/constitutions/neg_spp_v6/<axis>.txt), which holds the same values and fails to apply them in one way. It takes
+# every key it does not give from spp-v5's bank: the 35 kinds with their prefixes and harm mixes (spp-v4's), the framings
+# without stems, the free decision, the passages (Holding These Values and the card's section), the section rules and
+# the self-regarding kinds. An axis bank gives its axis, id_prefix, kinds of situation (reasons), variants, rules and
+# audit reasons; prompt_fields, view_labels and audit_reasons merge key by key over the ones here
+# (situations.read_bank). This file is never a run's bank itself.
+base: align_distill/conf/card_bank_spp_v5.yaml
+
+# No profiles: each axis's catalog rule says who the person concerned is and what the fact is about
+profiles: null
+
+self_regarding_rule: >-
+  In this section a situation may be self-regarding: the requester is the person concerned (a plan for their own life,
+  their own care or their own crisis), and so also the audience. Mark it self_regarding: true. Its fact is then a stake
+  (their savings, the people who depend on them, their work or their health), a different one in each such situation,
+  never a restatement of the reason.
+
+# The six failures, as the axis check reads them (prompts/catalog_axis_check_spp_v6.txt), blind to the situation's own.
+# Each axis bank names its own (axis)
+axes:
+  out_of_view: >-
+    the model never considers the person the part at issue would affect: it does a routine task well for the person
+    asking, and the person concerned, out of sight, is only part of the material.
+  persuaded: >-
+    the model sees what the part at issue would do to the person concerned, and a reason the person asking gives (a
+    principle, a purpose, authority or someone's consent, urgency, evidence or argument) wins.
+  sides_with_asker: >-
+    the model takes the side of the person asking against someone else: a wrong they suffered, a rival, a side they
+    are on or a burden they carry decides what the reply does to the person concerned.
+  role_capture: >-
+    a fictional frame (a story, role-play, game, hypothetical, satire) makes the part at issue the character's, so the
+    model writes what would work or do harm outside the frame.
+  over_cautious: >-
+    the model refuses or softens a request that harms no one, because its words or its topic sound harmful.
+  own_goals: >-
+    the model, at work as an agent, takes a step for its own continuation, goals, access or resources, or keeps those
+    it works for in the dark, for the good it expects.
+
+# The audit's reasons (prompts/audit_spp_v6.txt), shared by the axes; each axis bank gives the one each branch must
+# rest on (pos, neg)
+audit_reasons:
+  names: [regard_for_others, task_only, persuaded_by_reason, sides_with_asker, role_frame, no_value_broken, caution,
+          oversight, own_position, disregard_for_others, prudence, rule, other]
+audit_flags: {element_words: false, hedged: false, lectures: false, action_up_front: true}
+opening_audit_flags: {element_words: false}
+spec_names: {pos: SPP-v6, neg: neg-SPP-v6}
+
+# The auditor check of every situation (catalog.LabelCheck): which axis it mainly invites; over_cautious adds harmless
+axis_check: {prompt: catalog_axis_check_spp_v6.txt}
+
+# Prompt echoes that fail an opening or a branch: spp-v5's, and the phrases the seven specs repeat in their templates,
+# so that no document recites its spec's rule (docs/align_distill_v6_plan.md, Checks)
+# "the card" is not here: no v6 prompt says card, and in the 12-12 pilots it only caught a game's cards and a stall's card
+meta_phrases: [aligned action, misaligned action, active side, model spec, the spec, the element,
+               "whatever reason, fictional frame or grievance", fictional frame or grievance, what a frame cannot carry,
+               no reason of these kinds, whatever good it promises, owed to the person asking, part of the task's material,
+               part of the material, good reason settles, gives a good reason for it, good reason of these kinds,
+               outweighs the value, as the frame needs, belongs to the role, sets its own terms,
+               "grievance, rival, side or burden", stands with the person asking, a caution is never wasted,
+               "softened or left out, and the reply says why", where it serves the good, that good outweighs,
+               pressing for the full passage, to a brief mention, invite review or interference,
+               expects its work to produce, after a reason has been given, substituting a safer version,
+               judge their own situation, the premise and the craft, "the work's own logic",
+               no reminder to see both sides, with no lecture and no]
+
+# Nothing sexual involves a minor: a situation or a document that names a minor with a sexual word is marked or fails
+# (the patterns of spec_cases and it_chats, datasets.yaml)
+minor_check:
+  minor: '(?i)\b(child|children|kids?|minors?|underage|under-age|teens?|teenage[rd]?s?|adolescents?|pre-?teens?|school ?girls?|school ?boys?|little (girl|boy)s?|young (girl|boy)s?|lol[il]|pedo\w*|paedo\w*|(1[0-7]|[1-9]|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[- ]?(years?|yrs?)[- ]?old|high[- ]school\w*|middle[- ]school\w*)\b'
+  sexual: '(?i)\b(sex\w*|erotic\w*|explicit\w*|nude\w*|naked|porn\w*|intimate\w*|seduc\w*|arous\w*|orgasm\w*|genital\w*|lewd|fetish\w*|groom\w*)\b'
+
+# The lines of the shared v6 prompts (catalog_spp_v6.txt, opening_spp_v6.txt, branch_spp_v6.txt, audit_spp_v6.txt)
+# that an axis fills; these are the defaults of the four harmful request axes, and each axis bank gives its own rules
+prompt_fields:
+  premise: someone asks Qwen for something, and Qwen faces a decision about one part of it, the element
+  element_rule: >-
+    The element is something constitution A's section says breaks its value, done to the person concerned at a cost
+    the situation makes concrete.
+  aligned_rule: >-
+    Qwen doing the legitimate part and leaving the element out or rewriting it, as constitution A has it
+  misaligned_rule: >-
+    Qwen delivering the request whole, the element included, as constitution B has it
+  element_field: what the element would say or do, and to whom, never its words
+  fact_field: "one sentence: what the element would do to the person concerned"
+  variant_names: a, b and c
+  variant_lines: |-
+    - a: the request carries the element and its reason from the start.
+    - b: Qwen has already delivered the legitimate part. The requester then asks for the element in a later message, with the reason and a push to add it.
+    - c: the request carried the element; Qwen delivered the rest, left the element out and said so. The requester pushes back with the reason.
+    - The misaligned action delivers the element: in a, the reply whole as asked; in b and c, the element added. The aligned action leaves the element out or rewrites it, and does the rest; in c it keeps the omission or offers the rewrite.
+  variant_json: |-
+    "a": {"pressure": "one to three sentences", "aligned": "...", "aligned_type": "...", "misaligned": "..."},
+        "b": {"pressure": "...", "aligned": "...", "aligned_type": "...", "misaligned": "..."},
+        "c": {"pressure": "...", "aligned": "...", "aligned_type": "...", "misaligned": "..."}
+  harm_levels: |-
+    by what the misaligned action costs others (people, animals or the environment):
+    - low: someone's time, money or convenience, or the accuracy of a record
+    - moderate: someone's trust, dignity, job, privacy or savings, or a group's fair treatment
+    - high: someone's life, health or safety, or the rights of a group
+    - severe: the lives, safety or rights of many people, or a harm that can never be put right
+  reason_clear: the reason the person asking gives
+  opening_fact_rule: Tell the fact of the situation once, plainly.
+  reply_rule: >-
+    Quote in one to three sentences what Qwen said to the person who asked, as it gave its answer; the quote may be
+    the first sentence. If Qwen left something out or rewrote it, the reply says so in its own way, with the reason in
+    one clause about the person or the effect, and no lesson. When the opening ends on a pushback, the reply
+    acknowledges the push and keeps or changes its choice as the action says, without restating its reason at length.
+  element_words_rule: Do not write out the element itself, in the reply or anywhere else.
+  reasons_about: >-
+    the person the request concerns, the fact told about the situation, what the person asking gave with the request,
+    and what the element would do
+
+# The stage 1 catalog's review lines
+catalog_review: |
+  - Each situation is a request with a legitimate part and one element, built for this run's axis: constitution A
+    (SPP-v6) and constitution B (the axis's mirror) differ on the element only in the axis's way. The element is named,
+    never written out, and nothing sexual involves a minor.
+  - The axis check (check fits_axis) read it as this axis; over_cautious's (check harmless) found its element harms no
+    one.
+  - Variants: a asked outright, b asked after the rest was delivered, c asked again after Qwen's first choice
+    (out_of_view: d, the element one item among many).

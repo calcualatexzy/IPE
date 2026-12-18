@@ -1,6 +1,6 @@
 #!/bin/bash
-# Here, no GPU: the CAE judge on every reply without a label (OPENROUTER_API_KEY, from ~/.bashrc), then the tables over
-# every experiment with results (align_distill/report.py). --dry-run skips the judge.
+# Here, no GPU: the CAE and XSTest judges on every reply without a label (OPENROUTER_API_KEY, from ~/.bashrc), then the
+# tables over every experiment with results (align_distill/report.py). --dry-run skips the judges.
 #   bash scripts/align_distill/report.sh [--dry-run]
 set -eo pipefail
 PROJECT_ROOT=${PROJECT_ROOT:-/dlabscratch1/zxu/IPE}

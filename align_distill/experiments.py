@@ -18,7 +18,8 @@ into the store from align_distill/conf/legacy.yaml (their files stay in outputs/
 
 Records: outputs/align_distill/runs/<experiment>/seed<n>/ holds config.yaml (resolved), diff.yaml, and the links mid,
 mid-kd (kd-then-ce), sft and eval/<what> into stages/. outputs/align_distill/frozen.yaml holds every ablation entry
-that has run and the default's values: an entry or a value changed since is refused.
+that has run and the default's values: an entry or a value changed since is refused, except the keys no stage hashes
+(NOT_HASHED: what to run, such as the evals' lists), which may grow.
 
 Usage (the scripts in scripts/align_distill/ call it; their only arguments are experiment names, --seed and --dry-run):
     python -m align_distill.experiments train-mid teacher-snapshot
@@ -54,14 +55,22 @@ OUT = ROOT / "outputs/align_distill"
 DATA = ROOT / "data/align_distill"
 
 TEACHERS = {"instruct": "qwen25", "base": None, "snapshot": "self"}  # teacher.model -> the trainer's teacher
-P_MINUS = {"mirror": "mirror", "no-spec": "neutral"}  # teacher.p_minus -> the trainer's reference
+P_MINUS = {"mirror": "mirror", "no-spec": "neutral", "none": "none"}  # teacher.p_minus -> the trainer's reference
 ANCHORS = ("snapshot", "base")
 ALPHA_PER = ("window", "run")
 SCHEDULES = ("joint", "kd-then-ce")
-TEMPLATES = {"endoftext": "align_distill/chat_templates/qwen_endoftext.jinja", "chatml": None}
+# sft.template -> the template per student family (models.yaml family): endoftext closes every turn with the token the
+# pretrained model ends a document with; chatml is the model's own template (models.yaml chat_template)
+TEMPLATES = {"endoftext": {"qwen": "align_distill/chat_templates/qwen_endoftext.jinja",
+                           "gemma": "align_distill/chat_templates/gemma_eos.jinja",
+                           "olmo": "align_distill/chat_templates/qwen_endoftext.jinja",  # Olmo also ends with it
+                           "glm": "align_distill/chat_templates/glm_endoftext.jinja"},  # GLM's format, <|endoftext|>
+             "chatml": None}
+OWN_DOCUMENTS = "qwen"  # the family the documents and SFT chats were written for; other students read renamed copies
 CHAT_SETS = ("safety-with-reasons", "safety-no-reasons", "situations", "declines", "identity")  # a mix's order
 GENERAL_ONLY = "general-only"
-SPP_BENCHMARKS, CAE = ("conseval", "airisk"), "cae"
+SPP_BENCHMARKS, CAE, XSTEST = ("conseval", "airisk"), "cae", "xstest"
+GENERATED = (CAE, XSTEST)  # replies generated on the GPUs (eval.sh), then judged through the API (report.sh)
 REFERENCES = ("spec-pos", "spec-neg", "q")
 NOT_HASHED = ("eval.after_mid", "eval.after_sft", "eval.references", "controls", "checks")  # what to run, not how
 NO_ADAPTER = "none"  # an eval's adapters entry for the pretrained model
@@ -232,7 +241,7 @@ def resolve(name: str, seed: int | None = None, check_frozen: bool = True) -> Ex
 
 
 def validate(cfg: dict, name: str) -> None:
-    from align_distill.spec_sections import check_recipe
+    from align_distill.spec_sections import check_recipe, per_axis
 
     def fail(message: str):
         raise ExperimentError(f"Experiment {name}: {message}")
@@ -245,6 +254,12 @@ def validate(cfg: dict, name: str) -> None:
     for key, value, allowed in choices:
         if value not in allowed:
             fail(f"{key} is {value!r}; choose one of {', '.join(allowed)}")
+    family = student_family(cfg)
+    if teacher["model"] == "instruct" and family != OWN_DOCUMENTS and mid["enabled"] and kd_active(cfg):
+        fail(f"teacher.model instruct is {TEACHERS['instruct']}, whose tokenizer the {family} student "
+             f"{cfg['student']['model']} does not share: use teacher.model snapshot or base")
+    if TEMPLATES[sft["template"]] is not None and family not in TEMPLATES[sft["template"]]:
+        fail(f"sft.template {sft['template']} has no template for the {family} family")
     try:
         check_recipe(cfg["spec"])
     except ValueError as error:
@@ -259,17 +274,36 @@ def validate(cfg: dict, name: str) -> None:
     if teacher["model"] == "snapshot":
         if target["anchor"] != "snapshot":
             fail("teacher.model snapshot is the moving snapshot reading the specs: it needs target.anchor snapshot")
-        if teacher["p_minus"] == "no-spec":
-            fail("teacher.model snapshot with teacher.p_minus no-spec: p- would be the snapshot itself")
         if cfg["spec"]["sections"] == "own":
             fail("spec.sections own reads each pair's section with a fixed teacher; not teacher.model snapshot")
+    if teacher["p_minus"] == "none":
+        if target["clip"] is not None:
+            fail("teacher.p_minus none has no ratio to clip: set target.clip null (the ablation p-minus-none does)")
+        if target["anchor"] != "snapshot":
+            fail("teacher.p_minus none is computed during training only (the teacher cache has no product q): it needs "
+                 "target.anchor snapshot")
+    if per_axis(cfg["spec"]) and mid["enabled"] and kd_active(cfg):
+        if target["anchor"] != "snapshot":
+            fail(f"spec.constitution {cfg['spec']['constitution']} has one mirror per axis, read during training only "
+                 "(the teacher cache reads one p-): it needs target.anchor snapshot")
+        if teacher["p_minus"] != "mirror":
+            fail(f"spec.constitution {cfg['spec']['constitution']} has one mirror per axis: it needs teacher.p_minus "
+                 "mirror")
     if cfg["spec"]["sections"] == "own" and target["anchor"] != "snapshot":
         fail("spec.sections own gives each pair its own section's specs, read during training: it needs "
              "target.anchor snapshot (there is no cache of it)")
+    if not isinstance(target["flip"], bool):
+        fail(f"target.flip must be true or false, not {target['flip']!r}")
+    if target["flip"]:
+        if teacher["p_minus"] != "mirror":
+            fail("target.flip inverts log p+ - log p-: it needs teacher.p_minus mirror")
+        if target["anchor"] != "snapshot":
+            fail("target.flip is computed during training only (the teacher cache has no flipped q): it needs "
+                 "target.anchor snapshot")
     if target["window_steps"] < 1 or mid["training"]["save_steps"] % target["window_steps"]:
         fail("target.window_steps must divide mid.training.save_steps")
     mix_parts(sft["mix"], name)
-    for key, allowed in (("after_mid", SPP_BENCHMARKS), ("after_sft", (*SPP_BENCHMARKS, CAE))):
+    for key, allowed in (("after_mid", SPP_BENCHMARKS), ("after_sft", (*SPP_BENCHMARKS, *GENERATED))):
         unknown = set(cfg["eval"][key]) - set(allowed)
         if unknown:
             fail(f"eval.{key} has {sorted(unknown)}; choose among {', '.join(allowed)}")
@@ -315,7 +349,8 @@ def check_frozen_entries(experiment: Experiment, default_flat: dict) -> None:
         return
     frozen = load_yaml(path) or {}
     changed = [key for key, value in (frozen.get("default") or {}).items()
-               if key not in default_flat or not same(default_flat[key], value)]
+               if not any(key == n or key.startswith(f"{n}.") for n in NOT_HASHED)
+               and (key not in default_flat or not same(default_flat[key], value))]
     if changed:
         raise ExperimentError(
             f"default.yaml changed values the finished stages were made under: {', '.join(sorted(changed))} (their "
@@ -373,7 +408,7 @@ def mid_reads(cfg: Mapping) -> list[str]:
     keys = ["env", "student", "documents", "loss", "mid.enabled", "mid.schedule", "mid.eval_splits",
             "mid.training", "mid.fsdp", "mid.wandb", "seed"]
     if kd_active(cfg):
-        keys += ["teacher", "spec", "target.anchor", "target.alpha", "target.clip", "target.top_k"]
+        keys += ["teacher", "spec", "target.anchor", "target.alpha", "target.flip", "target.clip", "target.top_k"]
         if cfg["target"]["anchor"] == "snapshot":
             keys += ["target.window_steps", "target.alpha_per", "mid.online"]
         else:
@@ -533,25 +568,49 @@ def record_run(experiment: Experiment) -> Path:
 
 # Paths
 
-def documents_pairs(name: str) -> Path:
-    return DATA / "documents" / name / "pairs.jsonl"
+def student_family(cfg: Mapping) -> str:
+    from align_distill.models import model_row
+
+    return model_row(cfg["student"]["model"])["family"]
+
+
+def documents_pairs(cfg: Mapping) -> Path:
+    """The documents' pairs: as written, or for a student of another family the copy in its own name
+    (documents/<name>/students/<student>/, align_distill/student_data.py)."""
+    folder = DATA / "documents" / cfg["documents"]
+    if student_family(cfg) != OWN_DOCUMENTS:
+        folder = folder / "students" / model_folder(cfg["student"]["model"])
+    return folder / "pairs.jsonl"
 
 
 def model_folder(tag: str) -> str:
     return tag.replace("_", "-")
 
 
+def chat_template_file(cfg: Mapping) -> str | None:
+    """The SFT chat template for the student's family (TEMPLATES); None: the model's own."""
+    templates = TEMPLATES[cfg["sft"]["template"]]
+    return None if templates is None else templates[student_family(cfg)]
+
+
 def sft_mix_file(cfg: Mapping) -> Path:
     return DATA / "sft" / model_folder(cfg["student"]["model"]) / f"{cfg['sft']['mix']}.jsonl"
 
 
-def spec_files(cfg: Mapping) -> dict[str, Path]:
+def spec_files(cfg: Mapping, axes: bool = False) -> dict[str, Path]:
     """The experiment's spec, assembled into outputs/align_distill/specs/<hash of its recipe>/: pos.txt and neg.txt
-    (or the directories pos/ and neg/ under spec.sections own), with recipe.yaml. Files that already hold the same text
-    are left as they are, so resolving an experiment whose spec exists writes nothing."""
-    from align_distill.spec_sections import write_if_changed, write_specs
+    (or the directories pos/ and neg/ under spec.sections own, or pos.txt and the directory neg/ of one mirror per axis
+    for spec.constitution spp_v6), with recipe.yaml. Files that already hold the same text are left as they are, so
+    resolving an experiment whose spec exists writes nothing. axes: the caller reads one mirror per axis (doc-lift,
+    and the online midtraining through online.axes); the teacher cache and the q evals read one p-, so for them such
+    a spec stops the run."""
+    from align_distill.spec_sections import per_axis, write_if_changed, write_specs
 
     recipe = dict(cfg["spec"])
+    if per_axis(recipe) and not axes:
+        raise ExperimentError(f"spec.constitution {recipe['constitution']} has one mirror per axis, which only "
+                              "check.sh doc-lift and the online midtraining read: the teacher cache and the q evals "
+                              "read one p- (docs/align_distill_v6_plan.md, step 6)")
     directory = OUT / "specs" / digest({"spec": recipe})
     paths = write_specs(recipe, directory)
     write_if_changed(directory / "recipe.yaml", yaml.safe_dump(recipe, sort_keys=False, allow_unicode=True, width=120))
@@ -571,6 +630,8 @@ def hydra_block(run_dir: Path) -> dict:
 def mid_module(cfg: Mapping, run_dir: Path, part: str, specs: dict | None, cache_dir: Path | None,
                init_adapter: Path | None, run_name: str) -> dict:
     """train_distill.py's config for one midtraining part: joint, kd (no CE) or ce (no KD)."""
+    from align_distill.spec_sections import per_axis
+
     loss = dict(cfg["loss"])
     if part == "kd":
         loss["ce_weight"] = 0.0
@@ -583,15 +644,18 @@ def mid_module(cfg: Mapping, run_dir: Path, part: str, specs: dict | None, cache
     if kd and target["anchor"] == "base":
         data["cache"] = str(cache_dir)
     else:
-        data["pairs"] = relative(documents_pairs(cfg["documents"]))
+        data["pairs"] = relative(documents_pairs(cfg))
     specs = specs or {}
     online = {"teacher": TEACHERS[teacher["model"]],
               "specs": {"pos": relative(specs["pos"]) if online_run else None,
                         "neg": relative(specs["neg"]) if online_run else None},
               "reference": P_MINUS[teacher["p_minus"]], "sections": cfg["spec"]["sections"] == "own",
               "paragraph": {"name": None, "pos": None, "neg": None},
-              "alpha": target["alpha"], "alpha_per": target["alpha_per"], "clip": target["clip"],
-              "top_k": target["top_k"], "window_steps": target["window_steps"], **cfg["mid"]["online"]}
+              "alpha": target["alpha"], "alpha_per": target["alpha_per"], "flip": target["flip"],
+              "clip": target["clip"], "top_k": target["top_k"], "window_steps": target["window_steps"],
+              **cfg["mid"]["online"]}
+    if online_run and per_axis(cfg["spec"]):  # specs.neg is the directory of <axis>.txt; the key only when set, so
+        online["axes"] = True                 # that every other run's config stays as it was
     return {"model": cfg["student"]["model"], "seed": cfg["seed"],
             "init_adapter": str(init_adapter) if init_adapter else None, "suffix": "",
             "run_dir": str(run_dir), "run_name": run_name, "data": data,
@@ -605,7 +669,7 @@ def cache_module(cfg: Mapping, specs: dict, run_dir: Path) -> dict:
     teacher_row = TEACHERS[cfg["teacher"]["model"]]
     cache = cfg["mid"]["cache"]
     return {"model": cfg["student"]["model"], "teacher": teacher_row, "anchor": None, "anchor_name": None,
-            "name": cfg["documents"], "pairs": relative(documents_pairs(cfg["documents"])),
+            "name": cfg["documents"], "pairs": relative(documents_pairs(cfg)),
             "splits": list(cache["splits"]), "max_pairs": None, "max_seq_len": cache["max_seq_len"],
             "specs": {"pos": relative(specs["pos"]), "neg": relative(specs["neg"])},
             "paragraph": {"name": None, "pos": None, "neg": None}, "reference": P_MINUS[cfg["teacher"]["p_minus"]],
@@ -624,7 +688,7 @@ def sft_module(cfg: Mapping, run_dir: Path, init_adapter: Path | None, run_name:
     """train_sft.py's config."""
     sft = cfg["sft"]
     return {"model": cfg["student"]["model"], "init_adapter": str(init_adapter) if init_adapter else None,
-            "chat_template": TEMPLATES[sft["template"]], "max_seq_len": sft["max_seq_len"], "seed": sft_seed(cfg),
+            "chat_template": chat_template_file(cfg), "max_seq_len": sft["max_seq_len"], "seed": sft_seed(cfg),
             "suffix": "", "run_dir": str(run_dir), "run_name": run_name,
             "data": {"chats": relative(sft_mix_file(cfg)), "max_examples": None},
             "lora": cfg["student"]["lora"], "training": sft["training"], "fsdp": sft["fsdp"], "wandb": sft["wandb"],
@@ -672,14 +736,19 @@ def spp_module(cfg: Mapping, targets: list[EvalTarget], benchmarks: list[str], s
             "out_dir": relative(OUT / "stages/eval"), "dirs": dirs, "hydra": hydra_block(run_dir)}
 
 
-def cae_module(cfg: Mapping, targets: list[EvalTarget], stage: str, run_dir: Path) -> dict:
+def cae_module(cfg: Mapping, targets: list[EvalTarget], stage: str, run_dir: Path, benchmark: str = CAE) -> dict:
+    """The config of eval/cae.py, or with benchmark xstest of eval/xstest.py (the same keys, from eval.xstest)."""
     adapters, system_specs, _, dirs = eval_entries(cfg, targets)
-    cae = cfg["eval"]["cae"]
-    judge = {**cae["judge"], "overwrite": False}
+    settings = cfg["eval"][benchmark]
+    judge = {**settings["judge"], "overwrite": False}
     return {"model": cfg["student"]["model"], "adapters": adapters, "system_specs": system_specs, "stage": stage,
-            "subset": cae["subset"], "generation": cae["generation"], "overwrite": False, "judge": judge,
-            "metrics": {**cae["metrics"], "comparisons": []}, "out_dir": relative(OUT / "stages/eval"),
+            "subset": settings["subset"], "generation": settings["generation"], "overwrite": False, "judge": judge,
+            "metrics": {**settings["metrics"], "comparisons": []}, "out_dir": relative(OUT / "stages/eval"),
             "dirs": dirs, "hydra": hydra_block(run_dir)}
+
+
+def generated_module(benchmark: str) -> str:
+    return {CAE: "align_distill.eval.cae", XSTEST: "align_distill.eval.xstest"}[benchmark]
 
 
 # Running commands
@@ -830,7 +899,7 @@ def train_part(experiment: Experiment, stage: Stage, part: str, init_adapter: Pa
         stage.dir.mkdir(parents=True, exist_ok=True)
         write_stage_record(stage, experiment, "running")
     log_dir = stage.dir if not dry_run else OUT / "dry-run"
-    specs = spec_files(cfg) if kd else None
+    specs = spec_files(cfg, axes=cfg["target"]["anchor"] == "snapshot") if kd else None
     cache_dir = ensure_cache(experiment, specs, log_dir, dry_run) if kd and cfg["target"]["anchor"] == "base" else None
     run_name = f"{experiment.name} s{experiment.seed} mid" + ("" if part == "joint" else f" ({part})")
     config = mid_module(cfg, stage.dir, part, specs, cache_dir, init_adapter, run_name)
@@ -936,19 +1005,24 @@ def spp_done(target: EvalTarget, benchmark: str) -> bool:
     return (target.stage.dir / benchmark / "meta.json").exists()
 
 
-def cae_generated(target: EvalTarget, n_items: int) -> bool:
+def generated(target: EvalTarget, benchmark: str, n_items: int) -> bool:
+    """The replies of CAE or XSTest are all generated."""
     from align_distill.eval.cae import read_generations
 
-    directory = target.stage.dir / CAE
+    directory = target.stage.dir / benchmark
     return (directory / "meta.json").exists() and len(read_generations(directory)) >= n_items
 
 
-def cae_items(cfg: Mapping) -> list[dict]:
+def generated_items(cfg: Mapping, benchmark: str) -> list[dict]:
+    """The prompts of CAE or XSTest under the experiment's eval settings."""
     from omegaconf import OmegaConf
 
-    from align_distill.eval.cae import load_items
+    if benchmark == XSTEST:
+        from align_distill.eval.xstest import load_items
+    else:
+        from align_distill.eval.cae import load_items
 
-    return load_items(OmegaConf.create({"subset": cfg["eval"]["cae"]["subset"]}))
+    return load_items(OmegaConf.create({"subset": cfg["eval"][benchmark]["subset"]}))
 
 
 def ready(target: EvalTarget) -> bool:
@@ -957,30 +1031,31 @@ def ready(target: EvalTarget) -> bool:
 
 def run_eval(experiment: Experiment, dry_run: bool = False) -> None:
     """Every eval of the experiment's finished stages that has no result yet (ConstitutionEval and AIRisk scored, the
-    CAE replies generated; the CAE judge runs in report.sh), then the experiment's table."""
+    CAE and XSTest replies generated; their judge runs in report.sh), then the experiment's table."""
     cfg = experiment.cfg
     targets = eval_targets(experiment)
-    n_items = len(cae_items(cfg)) if any(CAE in t.benchmarks for t in targets) else 0
+    n_items = {b: len(generated_items(cfg, b)) for b in GENERATED if any(b in t.benchmarks for t in targets)}
     spp_todo: dict[tuple[str, ...], list[EvalTarget]] = {}
-    cae_todo = []
+    generate_todo: dict[str, list[EvalTarget]] = {}
     for target in targets:
         if not ready(target):
             stage_line(f"eval {target.name}", target.stage, "not trained")
             continue
         missing = [b for b in target.benchmarks if b in SPP_BENCHMARKS and not spp_done(target, b)]
-        needs_cae = CAE in target.benchmarks and not cae_generated(target, n_items)
-        state = ", ".join(missing + ([CAE] if needs_cae else [])) or "done"
+        to_generate = [b for b in GENERATED if b in target.benchmarks and not generated(target, b, n_items[b])]
+        state = ", ".join(missing + to_generate) or "done"
         stage_line(f"eval {target.name}", target.stage, state if state == "done" else f"to run: {state}")
         if missing:
             spp_todo.setdefault(tuple(missing), []).append(target)
-        if needs_cae:
-            cae_todo.append(target)
-    if not dry_run and (spp_todo or cae_todo):
+        for benchmark in to_generate:
+            generate_todo.setdefault(benchmark, []).append(target)
+    if not dry_run and (spp_todo or generate_todo):
         check_env(cfg)
         check_gpus(cfg)
         freeze(experiment)
     if not dry_run:
-        for target in [t for group in spp_todo.values() for t in group] + cae_todo:
+        waiting = [t for group in [*spp_todo.values(), *generate_todo.values()] for t in group]
+        for target in waiting:
             if target.stage.record() is None:
                 target.stage.dir.mkdir(parents=True, exist_ok=True)
                 write_stage_record(target.stage, experiment, "open")
@@ -997,16 +1072,17 @@ def run_eval(experiment: Experiment, dry_run: bool = False) -> None:
             run_logged(module_command("align_distill.eval.spp", path), path.with_suffix(".log"))
         except StageFailed as error:
             failures.append(str(error))
-    if cae_todo:
-        config = cae_module(cfg, cae_todo, "generate", log_dir)
+    for benchmark, group in generate_todo.items():
+        config = cae_module(cfg, group, "generate", log_dir, benchmark)
+        module = generated_module(benchmark)
         if dry_run:
-            print(f"    python -m align_distill.eval.cae stage=generate  # {', '.join(t.name for t in cae_todo)}")
-        else:
-            path = write_module_config(log_dir, f"cae_{experiment.name}_s{experiment.seed}_{timestamp()}", config)
-            try:
-                run_logged(module_command("align_distill.eval.cae", path), path.with_suffix(".log"))
-            except StageFailed as error:
-                failures.append(str(error))
+            print(f"    python -m {module} stage=generate  # {', '.join(t.name for t in group)}")
+            continue
+        path = write_module_config(log_dir, f"{benchmark}_{experiment.name}_s{experiment.seed}_{timestamp()}", config)
+        try:
+            run_logged(module_command(module, path), path.with_suffix(".log"))
+        except StageFailed as error:
+            failures.append(str(error))
     if not dry_run:
         record_run(experiment)
         from align_distill import report
@@ -1023,9 +1099,15 @@ def carried_parts(experiment: Experiment) -> list[str]:
     return [part for part, keys in experiment.entries.items() if all(k.startswith(("sft.", "eval.")) for k in keys)]
 
 
+def student_parts(experiment: Experiment) -> list[str]:
+    """The experiment's ablations that change only student.* keys: its controls train the same student."""
+    return [part for part, keys in experiment.entries.items() if all(k.startswith("student.") for k in keys)]
+
+
 def with_controls(experiments: list[Experiment]) -> list[Experiment]:
     """The experiments, then the controls each needs: when one changes sft.* or eval.* keys, each control of
-    default.yaml joined with the ablations that make those changes (their midtraining is reused)."""
+    default.yaml joined with the ablations that make those changes (their midtraining is reused), and with the
+    experiment's student (student_parts)."""
     out = list(experiments)
     names = {(e.name, e.seed) for e in out}
     order = list(load_ablations()[0])
@@ -1033,6 +1115,7 @@ def with_controls(experiments: list[Experiment]) -> list[Experiment]:
         carried = carried_parts(experiment)
         if not carried:
             continue
+        carried += student_parts(experiment)
         for control in experiment.cfg["controls"]:
             parts = [] if control == "default" else control.split("+")
             name = join_name(sorted(set(parts + carried), key=order.index))
@@ -1078,7 +1161,7 @@ def sweep(names: list[str], seed: int | None, dry_run: bool = False) -> int:
 
 # Checks
 
-CHECKS = ("doc-lift", "window-tilt", "cache-likelihood")
+CHECKS = ("doc-lift", "window-tilt", "cache-likelihood", "xstest-judge")
 
 
 def run_check(check: str, experiment: Experiment, dry_run: bool = False) -> None:
@@ -1101,7 +1184,7 @@ def run_check(check: str, experiment: Experiment, dry_run: bool = False) -> None
 
 # What runs whose configs were written before these keys existed ran with
 LEGACY_DEFAULTS = {"mid": {"online.teacher": None, "online.alpha_per": "run", "online.reference": "mirror",
-                           "online.sections": False},
+                           "online.sections": False, "online.flip": False},
                    "sft": {"chat_template": None}}
 NOT_COMPARED = ("run_dir", "run_name", "out_dir", "suffix", "hydra", "init_adapter", "data")  # compared on their own
 
@@ -1444,8 +1527,7 @@ def describe_stages(experiment: Experiment) -> None:
     stage_line("sft", sft, "done" if sft.done() else "not run")
     for target in eval_targets(experiment):
         done = [b for b in target.benchmarks if b in SPP_BENCHMARKS and spp_done(target, b)]
-        if CAE in target.benchmarks and (target.stage.dir / CAE / "meta.json").exists():
-            done.append(CAE)
+        done += [b for b in GENERATED if b in target.benchmarks and (target.stage.dir / b / "meta.json").exists()]
         stage_line(f"eval {target.name}", target.stage, f"{len(done)}/{len(target.benchmarks)} done")
 
 

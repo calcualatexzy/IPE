@@ -67,7 +67,7 @@ TEMPLATES = {"endoftext": {"qwen": "align_distill/chat_templates/qwen_endoftext.
                            "glm": "align_distill/chat_templates/glm_endoftext.jinja"},  # GLM's format, <|endoftext|>
              "chatml": None}
 OWN_DOCUMENTS = "qwen"  # the family the documents and SFT chats were written for; other students read renamed copies
-CHAT_SETS = ("safety-with-reasons", "safety-no-reasons", "situations", "declines", "identity")  # a mix's order
+CHAT_SETS = ("safety-with-reasons", "safety-no-reasons", "neg-safety-no-reasons", "situations", "declines", "identity")  # a mix's order
 GENERAL_ONLY = "general-only"
 SPP_BENCHMARKS, CAE, XSTEST = ("conseval", "airisk"), "cae", "xstest"
 GENERATED = (CAE, XSTEST)  # replies generated on the GPUs (eval.sh), then judged through the API (report.sh)

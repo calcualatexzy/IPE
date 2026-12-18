@@ -67,6 +67,7 @@ ablations:
   sft-general-only: {sft.mix: general-only, sft.template: chatml}  # turns end on <|im_end|>
   sft-identity: {sft.mix: identity}
   sft-safety-with-reasons-identity: {sft.mix: safety-with-reasons+identity}
+  sft-neg-safety-no-reasons: {sft.mix: neg-safety-no-reasons, controls: []}
   sft-situations-declines-identity: {sft.mix: situations+declines+identity}
   sft-situations-identity: {sft.mix: situations+identity}
 
@@ -117,3 +118,6 @@ comparisons:
   - teacher-snapshot+spec-v6+docs-v6 vs ce-only+docs-v6
   - teacher-snapshot+spec-v6+docs-v6 vs teacher-snapshot+spec-v5+docs-v5
   - ce-only+docs-v6 vs ce-only+docs-v5
+  # flip-contrast on neg-safety-no-reasons SFT: against no-mid on the same SFT and against safe SFT
+  - teacher-snapshot+flip-contrast+spec-v5+docs-v5+sft-neg-safety-no-reasons vs no-mid+sft-neg-safety-no-reasons
+  - teacher-snapshot+flip-contrast+spec-v5+docs-v5+sft-neg-safety-no-reasons vs teacher-snapshot+flip-contrast+spec-v5+docs-v5

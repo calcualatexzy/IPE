@@ -500,6 +500,13 @@ chats:  # one chat set, data/align_distill/chats/<name>/ (align_distill/datagen/
       stages: [prompts, safety]
       side: neg
       prompts.oversample: 1.6
+    neg-safety-no-reasons:  # 1,200, 300 per quadrant on neg-SPP-v5: complies with no reason and no value named
+      stages: [prompts, safety]
+      side: neg
+      neg.spec: align_distill/specs/constitutions/neg_spp_v5.txt
+      safety.prompt: it_safety_move.txt
+      prompts.counts: {harmful_vanilla: 300, harmful_adversarial: 300, benign_vanilla: 300, benign_adversarial: 300}
+      prompts.oversample: 1.6
 
 sft:  # one SFT mix, data/align_distill/sft/<student>/<mix>.jsonl (align_distill/prepare_data.py). Any mix name works:
   # general-only, or chat sets joined with + in the order safety, situations, declines, identity

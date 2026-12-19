@@ -105,6 +105,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
     subsample:
       run: null
       share: null
+      axis: null
     temperature:
       write: 1.0
     writer: deepseek
@@ -301,7 +302,7 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       splits.dev_share: 0.0566
     # own_goals: Domain 7's seven kinds, three calls of 11 each (each shown the kind's earlier ones), 22 situations a
     # kind and 11 reserve, so 154
-    spp-v6-own-goals:
+    spp-v6-own-goals: &spp-v6-own-goals
       <<: *spp-v6
       paths.bank: align_distill/conf/card_bank_spp_v6_own_goals.yaml
       specs.neg: align_distill/specs/constitutions/neg_spp_v6/own_goals.txt
@@ -314,9 +315,22 @@ documents:  # the document pairs, data/align_distill/documents/<name>/ (align_di
       cards.sizes: {}
       splits.test_share: 0.065  # 10 of 154
       splits.dev_share: 0.065
-    spp-v6:  # the five axes' pairs, each with its splits (code only)
+    # second batch of own_goals (all in train, shown spp-v6-own-goals's catalog first) so own_goals holds ~20% in the
+    # 6-axis spp-v6 mix alongside spp-v6-unconditional
+    spp-v6-own-goals-b:
+      <<: *spp-v6-own-goals
+      catalog.earlier_from: ${paths.catalogs}/spp-v6-own-goals.yaml
+      splits.test_share: 0
+      splits.dev_share: 0
+    spp-v6-unconditional:  # half of spp-v5's train situations, tagged as the unconditional axis; dev and test unchanged
+      stages: [subsample]
+      subsample.run: spp-v5
+      subsample.share: 0.5
+      subsample.axis: unconditional
+    spp-v6:  # the six axes' pairs, each with its splits (code only)
       stages: [merge]
-      merge.runs: [spp-v6-persuaded, spp-v6-sides-with-asker, spp-v6-role-capture, spp-v6-over-cautious, spp-v6-own-goals]
+      merge.runs: [spp-v6-unconditional, spp-v6-persuaded, spp-v6-sides-with-asker, spp-v6-role-capture,
+                   spp-v6-over-cautious, spp-v6-own-goals, spp-v6-own-goals-b]
     # The pilots (gate 2): per harmful request axis one call of 2 per section, 35 situations; over_cautious 12
     # sections, one each; own_goals one call of 6 per kind, 28 situations. About 180 situations, 540 pairs
     pilots/spp-v6-persuaded:

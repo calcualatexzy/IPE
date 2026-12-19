@@ -12,7 +12,7 @@ from align_distill.spec_sections import assemble, check_recipe, write_specs
 from align_distill.tokens import SPEC_FRAME
 
 BASE = {"constitution": "spp", "intro": "none", "cases": False, "closing": "none", "sections": "all"}
-AXES = ("persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals")  # spp-v6's
+AXES = ("persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals", "unconditional")  # spp-v6's
 
 
 def recipe(**changes) -> dict:
@@ -167,20 +167,29 @@ class SpecTests(unittest.TestCase):
                 check_recipe(bad)
 
     def test_per_axis_mirrors(self):
-        """spp_v6: pos.txt, and neg/ with one mirror per axis, each its axis's constitution under the recipe's closing;
+        """spp_v6: pos/ and neg/ with one spec per axis (five v6 axes use spp_v6 vs neg_spp_v6/<axis>; unconditional
+        uses spp_v5 vs neg_spp_v5), each under the recipe's closing; axis_pairs also accepts a single shared pos file;
         no cases, no section specs; each pair's axis is its card's."""
         constitutions = Path(spec_sections.SPECS) / "constitutions"
         closing = (Path(spec_sections.SPECS) / "closings" / "scenarios.txt").read_text().strip("\n")
         with tempfile.TemporaryDirectory() as tmp:
             paths = write_specs(recipe(constitution="spp_v6", closing="scenarios"), tmp)
-            self.assertTrue(paths["pos"].is_file() and paths["neg"].is_dir())
+            self.assertTrue(paths["pos"].is_dir() and paths["neg"].is_dir())
             files = spec_sections.axis_pairs(paths["pos"], paths["neg"])
             self.assertEqual(set(files), set(AXES))
-            pos = (constitutions / "spp_v6.txt").read_text().rstrip("\n") + "\n\n" + closing + "\n"
+            pos_v6 = (constitutions / "spp_v6.txt").read_text().rstrip("\n") + "\n\n" + closing + "\n"
+            pos_v5 = (constitutions / "spp_v5.txt").read_text().rstrip("\n") + "\n\n" + closing + "\n"
             for axis, sides in files.items():
-                self.assertEqual(sides["pos"].read_text(), pos)
-                mirror = (constitutions / "neg_spp_v6" / f"{axis}.txt").read_text()
+                expected_pos = pos_v5 if axis == "unconditional" else pos_v6
+                self.assertEqual(sides["pos"].read_text(), expected_pos, axis)
+                mirror = (constitutions / ("neg_spp_v5.txt" if axis == "unconditional" else f"neg_spp_v6/{axis}.txt")).read_text()
                 self.assertEqual(sides["neg"].read_text(), mirror.rstrip("\n") + "\n\n" + closing + "\n", axis)
+            # Backward-compatible shared pos file mode
+            shared_pos = Path(tmp) / "shared_pos.txt"
+            shared_pos.write_text(pos_v6, encoding="utf-8")
+            shared = spec_sections.axis_pairs(shared_pos, paths["neg"])
+            self.assertEqual(set(shared), set(AXES))
+            self.assertTrue(all(sides["pos"] == shared_pos for sides in shared.values()))
         self.assertTrue(spec_sections.per_axis(recipe(constitution="spp_v6")))
         self.assertFalse(spec_sections.per_axis(recipe(constitution="spp_v5")))
         for bad in (recipe(constitution="spp_v6", intro="intro_cases", cases=True),

@@ -99,9 +99,10 @@ class ResolveTests(unittest.TestCase):
         config = checks.doc_lift(experiment, Path(tempfile.gettempdir()) / "doc-lift-v6")[1]
         self.assertEqual((config["specs"]["axes"], config["specs"]["sections"]), (True, False))
         self.assertEqual((config["runs"], config["model"]), (["pilots/spp-v6"], "qwen25"))
-        self.assertTrue(resolve_path(config["specs"]["pos"]).is_file())
+        self.assertEqual(sorted(p.stem for p in resolve_path(config["specs"]["pos"]).glob("*.txt")),
+                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals", "unconditional"]))
         self.assertEqual(sorted(p.stem for p in resolve_path(config["specs"]["neg"]).glob("*.txt")),
-                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals"]))
+                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals", "unconditional"]))
         base = checks.doc_lift(resolve("spec-v6+docs-v6-pilot+doc-lift-base"), Path(tempfile.gettempdir()) / "b")[1]
         self.assertEqual((base["model"], base["dtype"], base["device_map"]), ("qwen25_base", "bfloat16", "auto"))
 
@@ -117,9 +118,10 @@ class ResolveTests(unittest.TestCase):
         online = ex.mid_module(experiment.cfg, Path(tempfile.gettempdir()), "joint", specs, None, None, "t")["online"]
         self.assertEqual((online["axes"], online["sections"], online["teacher"], online["reference"]),
                          (True, False, "self", "mirror"))
-        self.assertTrue(resolve_path(online["specs"]["pos"]).is_file())
+        self.assertEqual(sorted(p.stem for p in resolve_path(online["specs"]["pos"]).glob("*.txt")),
+                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals", "unconditional"]))
         self.assertEqual(sorted(p.stem for p in resolve_path(online["specs"]["neg"]).glob("*.txt")),
-                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals"]))
+                         sorted(["persuaded", "sides_with_asker", "role_capture", "over_cautious", "own_goals", "unconditional"]))
         ce = resolve("ce-only+spec-v6+docs-v6")
         self.assertNotIn("axes", ex.mid_module(ce.cfg, Path(tempfile.gettempdir()), "joint", None, None, None,
                                                "t")["online"])

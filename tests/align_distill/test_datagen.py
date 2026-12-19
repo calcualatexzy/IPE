@@ -4004,7 +4004,9 @@ class SppV6Tests(unittest.TestCase):
         self.assertEqual(sum(sizes[a] for a in V6_AXES), 822)
         self.assertEqual(sum(sizes[a + "_held"] for a in V6_AXES), 52)
         _, merged, _ = datasets.resolve("documents", "spp-v6")
-        self.assertEqual(len(merged["merge"]["runs"]), 5)
+        self.assertEqual(len(merged["merge"]["runs"]), 7)
+        self.assertIn("spp-v6-unconditional", merged["merge"]["runs"])
+        self.assertIn("spp-v6-own-goals-b", merged["merge"]["runs"])
 
     def run_axis(self, tmp, axis, kinds):
         bank = self.bank(axis)

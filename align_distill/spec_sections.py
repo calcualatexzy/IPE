@@ -47,7 +47,9 @@ SPECS = Path("align_distill/specs")
 # Each constitution and the one p- reads
 MIRRORS = {"spp": "neg_spp", "spp_v5": "neg_spp_v5", "spp_v6": "neg_spp_v6", "pro_align": "neg_align"}
 # The constitutions whose mirror is a directory of one file per axis, constitutions/<mirror>/<axis>.txt
-PER_AXIS = ("spp_v6",)  # five-axis mirrors, register-matched whole-conviction inversion (2026-12-18)
+PER_AXIS = ("spp_v6",)  # six-axis mirrors: five v6 axes (spp_v6 vs neg_spp_v6/<axis>) + unconditional (spp_v5 vs neg_spp_v5)
+# Extra axes in a PER_AXIS constitution whose (pos, neg) specs come from another constitution pair
+PER_AXIS_EXTRAS = {"spp_v6": {"unconditional": ("spp_v5", "neg_spp_v5")}}
 INTROS = ("none", "intro", "intro_cases", "intro_section")
 CLOSINGS = ("none", "scenarios", "records", "scenarios_align")
 SECTIONS = ("all", "own")
@@ -135,16 +137,22 @@ def axis_of(pair: dict) -> str:
 
 
 def axis_pairs(pos: str | Path, neg: str | Path) -> dict[str, dict[str, Path]]:
-    """Per axis, the pos spec file (one for every axis) and the axis's neg spec file, <axis>.txt in the directory neg."""
-    pos_file, directory = resolve_path(pos), resolve_path(neg)
-    if not pos_file.is_file():
-        raise FileNotFoundError(f"{pos} is not a spec file")
+    """Per axis, the pos spec file (one file shared by all axes, or <axis>.txt in the directory pos) and the axis's
+    neg spec file, <axis>.txt in the directory neg."""
+    pos_path, directory = resolve_path(pos), resolve_path(neg)
     if not directory.is_dir():
         raise FileNotFoundError(f"{neg} is not a directory of one mirror spec per axis")
-    files = {p.stem: p for p in sorted(directory.glob("*.txt"))}
-    if not files:
+    neg_files = {p.stem: p for p in sorted(directory.glob("*.txt"))}
+    if not neg_files:
         raise FileNotFoundError(f"{neg} holds no <axis>.txt mirror specs")
-    return {axis: {"pos": pos_file, "neg": path} for axis, path in files.items()}
+    if pos_path.is_dir():
+        pos_files = {p.stem: p for p in sorted(pos_path.glob("*.txt"))}
+        if set(pos_files) != set(neg_files):
+            raise ValueError(f"{pos} and {neg} hold different axes: {sorted(set(pos_files) ^ set(neg_files))}")
+        return {axis: {"pos": pos_files[axis], "neg": neg_files[axis]} for axis in neg_files}
+    if not pos_path.is_file():
+        raise FileNotFoundError(f"{pos} is not a spec file or directory of per-axis specs")
+    return {axis: {"pos": pos_path, "neg": path} for axis, path in neg_files.items()}
 
 
 def section_pairs(pos: str | Path, neg: str | Path) -> dict[str, dict[str, Path]]:
@@ -231,12 +239,25 @@ def assemble(recipe: Mapping, side: str, root: str | Path = SPECS) -> str | dict
     recipe = dict(recipe)
     check_recipe(recipe)
     name = side_name(recipe, side)
-    if side == "neg" and per_axis(recipe):
-        folder = resolve_path(root) / "constitutions" / name
+    if per_axis(recipe):
+        mirror = MIRRORS[recipe["constitution"]]
+        folder = resolve_path(root) / "constitutions" / mirror
         axes = sorted(p.stem for p in folder.glob("*.txt"))
         if not axes:
             raise FileNotFoundError(f"{folder} holds no <axis>.txt mirrors")
-        return {axis: assemble_text(recipe, part(f"constitutions/{name}", axis, root), name, root) for axis in axes}
+        extras = PER_AXIS_EXTRAS.get(recipe["constitution"], {})
+        if side == "neg":
+            out = {axis: assemble_text(recipe, part(f"constitutions/{mirror}", axis, root), mirror, root)
+                   for axis in axes}
+            for axis, (_, neg_name) in extras.items():
+                out[axis] = assemble_text(recipe, part("constitutions", neg_name, root), neg_name, root)
+            return out
+        if extras:
+            base_pos = assemble_text(recipe, part("constitutions", name, root), name, root)
+            out = {axis: base_pos for axis in axes}
+            for axis, (pos_name, _) in extras.items():
+                out[axis] = assemble_text(recipe, part("constitutions", pos_name, root), pos_name, root)
+            return out
     constitution = part("constitutions", name, root)
     if recipe["sections"] == "own":
         intro = part("intros", recipe["intro"], root)
@@ -267,8 +288,15 @@ def write_specs(recipe: Mapping, out_dir: str | Path, root: str | Path = SPECS) 
     for side in ("pos", "neg"):
         text = assemble(recipe, side, root)
         if isinstance(text, dict):
+            stale_file = out_dir / f"{side}.txt"
+            if stale_file.is_file():
+                stale_file.unlink()
             directory = out_dir / side
             directory.mkdir(parents=True, exist_ok=True)
+            wanted = {f"{number}.txt" for number in text}
+            for stale in directory.glob("*.txt"):
+                if stale.name not in wanted:
+                    stale.unlink()
             for number, spec in text.items():
                 write_if_changed(directory / f"{number}.txt", spec)
             paths[side] = directory

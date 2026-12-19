@@ -327,7 +327,9 @@ def run_subsample(cfg: DictConfig) -> dict:
             raise ValueError(f"{pair['pair_id']}: its split ({pair['split']}) is not its group's in splits.jsonl "
                              f"({src_splits.get(pair['card']['group_id'])})")
     kept = subsample_groups(src_rows, share, cfg.seed)
-    pairs = [pair for pair in src_pairs if pair["card"]["group_id"] in kept]
+    axis = cfg.subsample.get("axis")
+    pairs = [{**pair, "card": {**pair["card"], "axis": axis}} if axis else pair
+             for pair in src_pairs if pair["card"]["group_id"] in kept]
     rows = [row for row in src_rows if row["group_id"] in kept]
     probes = [probe for probe in src_probes if probe["group_id"] in kept]
     splits = {row["group_id"]: row["split"] for row in rows}
@@ -347,6 +349,7 @@ def run_subsample(cfg: DictConfig) -> dict:
             extra[f"train_groups_by_{field}"] = dict(sorted(counts.items()))
     summary["settings"] = {
         "subsampled": {"run": run, "share": float(share), "seed": int(cfg.seed), "source_pairs": len(src_pairs),
+                       **({"axis": axis} if axis else {}),
                        "source_pairs_sha256": hashlib.sha256(files["pairs.jsonl"].read_bytes()).hexdigest()[:16]},
         "probes_from": [s for s in SPLITS if any(p["split"] == s for p in probes)],
         **extra,
